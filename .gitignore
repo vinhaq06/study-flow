@@ -3,3 +3,5 @@ data/study.db
 data/page_images/
 __pycache__/
 .venv/
+.pytest_tmp/
+.pytest_cache/
