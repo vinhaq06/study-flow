@@ -1,0 +1,5 @@
+.env
+data/study.db
+data/page_images/
+__pycache__/
+.venv/
