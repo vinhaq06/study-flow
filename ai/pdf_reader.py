@@ -89,3 +89,8 @@ def group_pages(pages: list[PageText], size: int = 4, max_chars: int = 6000) -> 
         chars += len(p.text)
     flush()
     return groups
+
+def pages_to_text(pages: list[PageText], start: int, end: int) -> str:
+    """Ghép text các trang từ start đến end (gồm cả hai đầu), bỏ trang rỗng."""
+    chosen = [p for p in pages if start <= p.number <= end and not p.is_empty]
+    return "\n\n".join(f"[Trang {p.number}]\n{p.text}" for p in chosen)

@@ -32,6 +32,13 @@ CREATE TABLE IF NOT EXISTS cards (
     repetitions  INTEGER NOT NULL DEFAULT 0,
     created_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS api_usage (
+    day   TEXT NOT NULL,
+    model TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, model)
+);
 """
 
 
@@ -209,3 +216,25 @@ def save_review(card_id: int, state: SM2State, next_review: date) -> None:
             (state.repetitions, state.interval, state.ease,
              next_review.isoformat(), card_id),
         )
+
+# ---------------------------------------------------------------- Usage
+
+def record_usage(model: str, today: date | None = None) -> None:
+    """Cộng 1 vào số lần gọi API của model trong ngày."""
+    day = (today or date.today()).isoformat()
+    with closing(get_connection()) as conn, conn:
+        conn.execute(
+            """INSERT INTO api_usage (day, model, count) VALUES (?, ?, 1)
+               ON CONFLICT(day, model) DO UPDATE SET count = count + 1""",
+            (day, model),
+        )
+
+
+def get_usage(today: date | None = None) -> dict[str, int]:
+    """Số lần gọi API hôm nay, theo từng model."""
+    day = (today or date.today()).isoformat()
+    with closing(get_connection()) as conn:
+        rows = conn.execute(
+            "SELECT model, count FROM api_usage WHERE day = ?", (day,)
+        ).fetchall()
+    return {r["model"]: r["count"] for r in rows}

@@ -1,6 +1,6 @@
 import pymupdf
 
-from ai.pdf_reader import PageText, extract_pages, group_pages, strip_repeated_lines
+from ai.pdf_reader import PageText, extract_pages, group_pages, strip_repeated_lines, pages_to_text
 
 
 WORDS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"]
@@ -47,3 +47,9 @@ def test_extract_pages_reads_real_pdf():
     assert len(pages) == 2
     assert "first page" in pages[0].text
     assert pages[1].is_empty
+
+def test_pages_to_text_selects_range_and_skips_empty():
+    pages = [PageText(1, "a" * 30), PageText(2, ""), PageText(3, "c" * 30), PageText(4, "d" * 30)]
+    text = pages_to_text(pages, 1, 3)
+    assert "[Trang 1]" in text and "[Trang 3]" in text
+    assert "[Trang 2]" not in text and "[Trang 4]" not in text
