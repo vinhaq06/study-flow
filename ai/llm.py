@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path
 from dotenv import load_dotenv
@@ -10,12 +11,48 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 DEFAULT_MODEL = "gemini-3.8-flash"
 FALLBACK_MODEL = "gemini-3.5-flash-lite"
-MAX_INPUT_CHARS = 12000
-RETRY_DELAYS = (2, 5)  # giây chờ giữa các lần thử lại khi model quá tải
+MAX_INPUT_CHARS = 16000
+RETRY_DELAYS = (2, 5)  # giây chờ khi model quá tải (503)
+MIN_CALL_INTERVAL = float(os.getenv("GEMINI_MIN_INTERVAL", "2.5"))  # giãn cách tối thiểu giữa các lần gọi (giây)
+
+_rate_lock = threading.Lock()
+_last_call_ts = 0.0
+_key_cursor = 0
 
 
 class LLMError(Exception):
     """Lỗi có thông điệp thân thiện để hiện thẳng cho người dùng."""
+
+
+def _get_api_keys() -> list[str]:
+    """Đọc danh sách key từ GEMINI_API_KEYS (cách nhau dấu phẩy) hoặc GEMINI_API_KEY."""
+    raw_multi = os.getenv("GEMINI_API_KEYS", "")
+    raw_single = os.getenv("GEMINI_API_KEY", "")
+    keys: list[str] = []
+    for chunk in (raw_multi + "," + raw_single).split(","):
+        k = chunk.strip()
+        if k and k not in keys:
+            keys.append(k)
+    return keys
+
+
+def _extract_retry_seconds(msg: str) -> float | None:
+    """Đọc số giây Google yêu cầu chờ trong thông báo 429 (VD: 'Please retry in 28.4s')."""
+    m = re.search(r"retry\s+in\s+([0-9]+(?:\.[0-9]+)?)s", msg, flags=re.IGNORECASE)
+    if m:
+        return min(float(m.group(1)) + 1.0, 45.0)
+    return None
+
+
+def _pace_requests() -> None:
+    """Giãn nhịp gọi API để tránh bắn dồn dập làm vượt trần RPM của gói miễn phí."""
+    global _last_call_ts
+    with _rate_lock:
+        now = time.monotonic()
+        wait = MIN_CALL_INTERVAL - (now - _last_call_ts)
+        if wait > 0:
+            time.sleep(wait)
+        _last_call_ts = time.monotonic()
 
 
 def _kind(msg: str) -> str:
@@ -80,44 +117,74 @@ def _record_usage(model: str) -> None:
 
 
 def call_model(contents, config) -> str:
-    """Gọi Gemini, trả về text. Quá tải thì thử lại, rồi chuyển sang model dự phòng.
-    Đây là chỗ DUY NHẤT trong project gọi LLM."""
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        raise LLMError("Chưa có GEMINI_API_KEY trong file .env.")
+    """Gọi Gemini với cơ chế giãn nhịp RPM, xoay vòng nhiều API key và tự chuyển model dự phòng."""
+    global _key_cursor
+
+    keys = _get_api_keys()
+    if not keys:
+        raise LLMError("Chưa có GEMINI_API_KEY hoặc GEMINI_API_KEYS trong file .env.")
 
     primary = os.getenv("GEMINI_MODEL", "").strip() or DEFAULT_MODEL
     fallback = os.getenv("GEMINI_FALLBACK_MODEL", FALLBACK_MODEL).strip()
     models = [primary] + ([fallback] if fallback and fallback != primary else [])
 
+    # Xoay vòng thứ tự key để chia đều tải
+    with _rate_lock:
+        start_idx = _key_cursor % len(keys)
+        _key_cursor += 1
+    ordered_keys = keys[start_idx:] + keys[:start_idx]
+
     from google import genai
 
-    client = genai.Client(api_key=api_key)
     last_kind, last_msg = "other", ""
+    min_retry_wait: float | None = None
 
-    for model in models:
-        for attempt in range(len(RETRY_DELAYS) + 1):
+    for api_key in ordered_keys:
+        client = genai.Client(api_key=api_key)
+        for model in models:
+            for attempt in range(len(RETRY_DELAYS) + 1):
+                _pace_requests()
+                try:
+                    response = client.models.generate_content(
+                        model=model, contents=contents, config=config
+                    )
+                    text = response.text or ""
+                except Exception as err:
+                    last_msg = str(err)
+                    last_kind = _kind(last_msg)
+                    if last_kind == "busy" and attempt < len(RETRY_DELAYS):
+                        time.sleep(RETRY_DELAYS[attempt])
+                        continue
+                    if last_kind == "quota":
+                        wait_s = _extract_retry_seconds(last_msg)
+                        if wait_s is not None:
+                            min_retry_wait = wait_s if min_retry_wait is None else min(min_retry_wait, wait_s)
+                        break  # chuyển sang model dự phòng hoặc key kế tiếp
+                    if last_kind in ("busy", "model"):
+                        break
+                    if last_kind == "auth":
+                        break  # key này lỗi quyền -> thử key kế tiếp nếu có
+                    raise LLMError(f"Lỗi khi gọi Gemini: {last_msg[:300]}") from err
+
+                _record_usage(model)
+                return text
+
+    # Nếu tất cả key/model đều dính 429 tạm thời (RPM) và Google báo thời gian chờ ngắn (<= 35s),
+    # tự động ngủ đúng thời gian đó và thử lại 1 lần cuối với key đầu tiên.
+    if last_kind == "quota" and min_retry_wait is not None and min_retry_wait <= 35.0:
+        time.sleep(min_retry_wait)
+        client = genai.Client(api_key=ordered_keys[0])
+        for model in models:
             try:
                 response = client.models.generate_content(
                     model=model, contents=contents, config=config
                 )
                 text = response.text or ""
+                _record_usage(model)
+                return text
             except Exception as err:
                 last_msg = str(err)
                 last_kind = _kind(last_msg)
-                if last_kind == "busy" and attempt < len(RETRY_DELAYS):
-                    time.sleep(RETRY_DELAYS[attempt])
-                    continue
-                if last_kind in ("busy", "quota", "model"):
-                    break  # thử model dự phòng
-                if last_kind == "auth":
-                    raise LLMError(
-                        f"Gemini từ chối yêu cầu. Chi tiết từ Google: {last_msg[:300]}"
-                    ) from err
-                raise LLMError(f"Lỗi khi gọi Gemini: {last_msg[:300]}") from err
-
-            _record_usage(model)
-            return text
 
     if last_kind == "busy":
         raise LLMError(
@@ -125,8 +192,10 @@ def call_model(contents, config) -> str:
         )
     if last_kind == "quota":
         raise LLMError(
-            "Hết quota miễn phí (tạm thời) ở cả hai model. Đợi một lúc hoặc sang ngày mai."
+            "Hết quota miễn phí (tạm thời) ở tất cả key/model. Đợi khoảng 1 phút hoặc thêm key dự phòng vào GEMINI_API_KEYS."
         )
+    if last_kind == "auth":
+        raise LLMError(f"API key không hợp lệ hoặc bị từ chối. Chi tiết: {last_msg[:300]}")
     raise LLMError(
         f"Không tìm thấy model “{primary}” hoặc model dự phòng. Kiểm tra lại GEMINI_MODEL trong .env."
     )

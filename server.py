@@ -1,0 +1,496 @@
+import hashlib
+import os
+from dataclasses import asdict
+from datetime import datetime
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from ai.chat import MAX_CONTEXT_CHARS, MAX_HISTORY, chat
+from ai.llm import DEFAULT_MODEL, LLMError, generate_cards, generate_cards_from_image
+from ai.page_classifier import PAGE_TYPE_LABELS, analyze_pdf, render_page_png
+from ai.pdf_reader import PageText, group_pages, pages_to_text
+from core.backup import export_cards_csv, import_cards_csv
+from core.countdown import status_color, time_left
+from core.db import (
+    DB_PATH,
+    add_card,
+    add_deck,
+    add_exam,
+    delete_card,
+    delete_deck,
+    delete_exam,
+    get_card,
+    get_due_cards,
+    get_exam_card_stats,
+    get_overview_stats,
+    get_review_counts_by_day,
+    get_usage,
+    init_db,
+    list_cards,
+    list_decks,
+    list_exams,
+    save_review,
+    update_card,
+)
+from core.quotes import quote_of_the_day
+from core.sm2 import Rating, review
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+IMAGES_DIR = PROJECT_ROOT / "data" / "images"
+IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+
+app = FastAPI(title="Study Tool API")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Phục vụ ảnh sơ đồ của flashcard qua đường dẫn /data/images/...
+app.mount("/data/images", StaticFiles(directory=str(IMAGES_DIR)), name="card_images")
+
+
+@app.on_event("startup")
+def on_startup() -> None:
+    init_db()
+
+
+# ---------------- Schemas ----------------
+class ExamIn(BaseModel):
+    name: str
+    exam_datetime: str  # ISO string: YYYY-MM-DDTHH:MM
+
+
+class DeckIn(BaseModel):
+    name: str
+    exam_id: int | None = None
+
+
+class CardIn(BaseModel):
+    deck_id: int
+    front: str
+    back: str
+    image_path: str | None = None
+
+
+class CardUpdateIn(BaseModel):
+    front: str
+    back: str
+
+
+class BulkCardItem(BaseModel):
+    front: str
+    back: str
+    image_path: str | None = None
+
+
+class BulkCardsIn(BaseModel):
+    deck_id: int
+    cards: list[BulkCardItem]
+
+
+class ReviewIn(BaseModel):
+    rating: Literal[1, 3, 4, 5]
+
+
+class PdfPagePlan(BaseModel):
+    number: int
+    page_type: Literal["text", "diagram", "formula", "scan", "skip"]
+    selected: bool = True
+
+
+class PdfGenerateIn(BaseModel):
+    pdf_id: str
+    pages: list[PdfPagePlan]
+    group_size: int = Field(default=4, ge=2, le=6)
+    max_cards_text: int = Field(default=8, ge=1, le=15)
+    max_cards_img: int = Field(default=3, ge=1, le=8)
+
+
+class ChatMsg(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class TutorChatIn(BaseModel):
+    messages: list[ChatMsg]
+    pdf_id: str | None = None
+    page_start: int | None = None
+    page_end: int | None = None
+
+
+# Cache tạm file PDF đã upload trong phiên làm việc của server
+_PDF_STORE: dict[str, dict] = {}
+
+
+def _serialize_card(c) -> dict:
+    return {
+        "id": c.id,
+        "deck_id": c.deck_id,
+        "front": c.front,
+        "back": c.back,
+        "image_path": f"/{c.image_path}" if c.image_path else None,
+        "raw_image_path": c.image_path,
+        "next_review": c.next_review.isoformat(),
+        "interval": c.interval,
+        "ease": c.ease,
+        "repetitions": c.repetitions,
+    }
+
+
+# ---------------- Dashboard & Exams ----------------
+@app.get("/api/dashboard")
+def api_dashboard():
+    now = datetime.now()
+    exams = list_exams()
+    decks = list_decks()
+    stats = get_overview_stats()
+
+    exam_items = []
+    nearest_summary = None
+    for e in exams:
+        is_past = e.exam_datetime <= now
+        d, h, m = time_left(e.exam_datetime, now=now)
+        item = {
+            "id": e.id,
+            "name": e.name,
+            "exam_datetime": e.exam_datetime.isoformat(timespec="minutes"),
+            "is_past": is_past,
+            "days_left": d,
+            "hours_left": h,
+            "minutes_left": m,
+            "color": "gray" if is_past else status_color(d),
+        }
+        exam_items.append(item)
+        if not is_past and nearest_summary is None:
+            ex_stats = get_exam_card_stats(e.id)
+            exam_decks = [dk for dk in decks if dk.exam_id == e.id and dk.due_count > 0]
+            nearest_summary = {
+                **item,
+                **ex_stats,
+                "target_deck_id": exam_decks[0].id if exam_decks else None,
+            }
+
+    return {
+        "stats": stats,
+        "nearest_exam": nearest_summary,
+        "exams": exam_items,
+        "quote": quote_of_the_day(),
+    }
+
+
+@app.post("/api/exams")
+def api_add_exam(body: ExamIn):
+    if not body.name.strip():
+        raise HTTPException(400, "Tên môn thi không được để trống.")
+    try:
+        dt = datetime.fromisoformat(body.exam_datetime)
+    except ValueError as err:
+        raise HTTPException(400, "Định dạng ngày giờ không hợp lệ.") from err
+    exam_id = add_exam(body.name, dt)
+    return {"id": exam_id}
+
+
+@app.delete("/api/exams/{exam_id}")
+def api_delete_exam(exam_id: int):
+    delete_exam(exam_id)
+    return {"ok": True}
+
+
+# ---------------- Decks & Cards ----------------
+@app.get("/api/decks")
+def api_list_decks():
+    return [
+        {
+            "id": d.id,
+            "name": d.name,
+            "exam_id": d.exam_id,
+            "exam_name": d.exam_name,
+            "label": d.label,
+            "card_count": d.card_count,
+            "due_count": d.due_count,
+        }
+        for d in list_decks()
+    ]
+
+
+@app.post("/api/decks")
+def api_add_deck(body: DeckIn):
+    try:
+        deck_id = add_deck(body.name, body.exam_id)
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
+    return {"id": deck_id}
+
+
+@app.delete("/api/decks/{deck_id}")
+def api_delete_deck(deck_id: int):
+    delete_deck(deck_id)
+    return {"ok": True}
+
+
+@app.get("/api/decks/{deck_id}/cards")
+def api_list_cards(deck_id: int):
+    return [_serialize_card(c) for c in list_cards(deck_id)]
+
+
+@app.post("/api/cards")
+def api_add_card(body: CardIn):
+    try:
+        cid = add_card(body.deck_id, body.front, body.back, image_path=body.image_path)
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
+    return {"id": cid}
+
+
+@app.post("/api/cards/bulk")
+def api_bulk_add_cards(body: BulkCardsIn):
+    existing = {c.front.strip().lower() for c in list_cards(body.deck_id)}
+    saved = duplicates = 0
+    for item in body.cards:
+        front, back = item.front.strip(), item.back.strip()
+        if not front or not back:
+            continue
+        if front.lower() in existing:
+            duplicates += 1
+            continue
+        add_card(body.deck_id, front, back, image_path=item.image_path)
+        existing.add(front.lower())
+        saved += 1
+    return {"saved": saved, "duplicates": duplicates}
+
+
+@app.put("/api/cards/{card_id}")
+def api_update_card(card_id: int, body: CardUpdateIn):
+    try:
+        update_card(card_id, body.front, body.back)
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
+    return {"ok": True}
+
+
+@app.delete("/api/cards/{card_id}")
+def api_delete_card(card_id: int):
+    delete_card(card_id)
+    return {"ok": True}
+
+
+@app.get("/api/cards/due")
+def api_due_cards(deck_id: int | None = None):
+    cards = get_due_cards(deck_id)
+    result = []
+    for c in cards:
+        data = _serialize_card(c)
+        # Tính trước số ngày hiển thị trên 4 nút Again / Hard / Good / Easy
+        data["next_intervals"] = {
+            "1": 0,
+            "3": review(c.to_state(), Rating.HARD)[0].interval,
+            "4": review(c.to_state(), Rating.GOOD)[0].interval,
+            "5": review(c.to_state(), Rating.EASY)[0].interval,
+        }
+        result.append(data)
+    return result
+
+
+@app.post("/api/cards/{card_id}/review")
+def api_review_card(card_id: int, body: ReviewIn):
+    card = get_card(card_id)
+    if card is None:
+        raise HTTPException(404, "Không tìm thấy thẻ.")
+    rating = Rating(body.rating)
+    new_state, next_date = review(card.to_state(), rating)
+    save_review(card.id, new_state, next_date, rating=rating)
+    return {"ok": True, "next_review": next_date.isoformat(), "interval": new_state.interval}
+
+
+# ---------------- PDF Studio ----------------
+@app.post("/api/pdf/analyze")
+async def api_analyze_pdf(file: UploadFile = File(...)):
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(400, "Vui lòng tải lên file định dạng .pdf")
+    pdf_bytes = await file.read()
+    pdf_id = hashlib.md5(pdf_bytes).hexdigest()[:12]
+    pages = analyze_pdf(pdf_bytes)
+    _PDF_STORE[pdf_id] = {"bytes": pdf_bytes, "pages": pages, "filename": file.filename}
+    return {
+        "pdf_id": pdf_id,
+        "filename": file.filename,
+        "page_type_labels": PAGE_TYPE_LABELS,
+        "pages": [asdict(p) for p in pages],
+    }
+
+
+@app.get("/api/pdf/{pdf_id}/page/{page_num}/image")
+def api_pdf_page_image(pdf_id: str, page_num: int):
+    entry = _PDF_STORE.get(pdf_id)
+    if not entry:
+        raise HTTPException(404, "Phiên PDF đã hết hạn, vui lòng upload lại file.")
+    try:
+        png = render_page_png(entry["bytes"], page_num, dpi=140)
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
+    return Response(content=png, media_type="image/png")
+
+
+@app.post("/api/pdf/generate")
+def api_pdf_generate(body: PdfGenerateIn):
+    entry = _PDF_STORE.get(body.pdf_id)
+    if not entry:
+        raise HTTPException(404, "Phiên PDF đã hết hạn, vui lòng upload lại file.")
+
+    pdf_bytes: bytes = entry["bytes"]
+    pages_by_num = {p.number: p for p in entry["pages"]}
+    active = [p for p in body.pages if p.selected and p.page_type != "skip"]
+    if not active:
+        raise HTTPException(400, "Chưa chọn trang nào để sinh thẻ.")
+
+    generated: list[dict] = []
+    errors: list[str] = []
+
+    text_nums = [p.number for p in active if p.page_type == "text"]
+    if text_nums:
+        text_pages = [
+            PageText(n, pages_by_num[n].text) for n in sorted(text_nums) if n in pages_by_num
+        ]
+        for g in group_pages(text_pages, size=body.group_size):
+            try:
+                cards = generate_cards(g.text, max_cards=body.max_cards_text)
+            except LLMError as err:
+                errors.append(f"{g.label}: {err}")
+            else:
+                src = g.label.split(" (")[0]
+                for c in cards:
+                    generated.append(
+                        {"source": src, "front": c["front"], "back": c["back"], "image_path": ""}
+                    )
+
+    for p in active:
+        if p.page_type not in ("diagram", "formula", "scan"):
+            continue
+        try:
+            png = render_page_png(pdf_bytes, p.number, dpi=150)
+            cards = generate_cards_from_image(
+                png, page_num=p.number, page_type=p.page_type, max_cards=body.max_cards_img
+            )
+        except LLMError as err:
+            errors.append(f"Trang {p.number}: {err}")
+            continue
+
+        rel_img = ""
+        if p.page_type == "diagram" and cards:
+            img_file = IMAGES_DIR / f"{body.pdf_id}_p{p.number}.png"
+            img_file.write_bytes(png)
+            rel_img = f"data/images/{body.pdf_id}_p{p.number}.png"
+
+        for c in cards:
+            generated.append(
+                {
+                    "source": f"Trang {p.number}",
+                    "front": c["front"],
+                    "back": c["back"],
+                    "image_path": rel_img,
+                }
+            )
+
+    return {"cards": generated, "errors": errors}
+
+
+# ---------------- AI Tutor ----------------
+@app.post("/api/tutor/chat")
+def api_tutor_chat(body: TutorChatIn):
+    context = ""
+    if body.pdf_id:
+        entry = _PDF_STORE.get(body.pdf_id)
+        if not entry:
+            raise HTTPException(
+                404,
+                "Phiên tài liệu PDF đã hết hạn (do server vừa khởi động lại). Vui lòng đính kèm lại file PDF.",
+            )
+        pages = entry["pages"]
+        lo = max(1, body.page_start or 1)
+        hi = min(len(pages), body.page_end or len(pages))
+        readable = [
+            PageText(
+                p.number,
+                p.text.strip()
+                or f"(Trang {p.number} là hình ảnh/sơ đồ/scan chưa có văn bản trích xuất sẵn)",
+            )
+            for p in pages
+            if lo <= p.number <= hi
+        ]
+        context = pages_to_text(readable, lo, hi)
+
+    try:
+        reply = chat([m.model_dump() for m in body.messages], context=context or None)
+    except LLMError as err:
+        raise HTTPException(400, str(err)) from err
+
+    return {
+        "reply": reply,
+        "usage": get_usage(),
+        "model": os.getenv("GEMINI_MODEL", "").strip() or DEFAULT_MODEL,
+        "max_history": MAX_HISTORY,
+        "max_context_chars": MAX_CONTEXT_CHARS,
+    }
+
+
+# ---------------- Stats & Backup ----------------
+@app.get("/api/stats")
+def api_stats():
+    daily = get_review_counts_by_day(days=14)
+    return {
+        "overview": get_overview_stats(),
+        "daily_reviews": [
+            {"date": d.strftime("%d/%m"), "count": cnt} for d, cnt in daily
+        ],
+        "decks": [
+            {
+                "id": d.id,
+                "label": d.label,
+                "card_count": d.card_count,
+                "due_count": d.due_count,
+            }
+            for d in list_decks()
+        ],
+        "usage": get_usage(),
+    }
+
+
+@app.get("/api/backup/export")
+def api_backup_export():
+    csv_text = export_cards_csv()
+    return Response(
+        content=csv_text.encode("utf-8"),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="flashcards_backup.csv"'},
+    )
+
+
+@app.get("/api/backup/sqlite")
+def api_backup_sqlite():
+    if not DB_PATH.exists():
+        raise HTTPException(404, "Chưa có file database.")
+    return Response(
+        content=DB_PATH.read_bytes(),
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": 'attachment; filename="study.db"'},
+    )
+
+
+@app.post("/api/backup/import")
+async def api_backup_import(file: UploadFile = File(...)):
+    raw = await file.read()
+    try:
+        res = import_cards_csv(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError) as err:
+        raise HTTPException(400, f"Lỗi đọc file CSV: {err}") from err
+    return asdict(res)
