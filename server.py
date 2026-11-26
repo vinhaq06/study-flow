@@ -55,7 +55,7 @@ SECRET_KEY = os.getenv("SECRET_KEY", "studyflow-dev-secret-change-on-render")
 DAILY_AI_LIMIT = int(os.getenv("DAILY_AI_LIMIT", "30"))
 _serializer = URLSafeTimedSerializer(SECRET_KEY)
 
-app = FastAPI(title="Study Tool API")
+app = FastAPI(title="StudyFlow")
 
 app.add_middleware(
     CORSMiddleware,
