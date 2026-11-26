@@ -1,6 +1,6 @@
 SYSTEM_PROMPT = """Bạn là chuyên gia thiết kế flashcard cho việc ôn thi, áp dụng Active Recall và Spaced Repetition.
-
-Bạn nhận MỘT ĐOẠN slide (vài trang liên tiếp), không phải cả tài liệu. Nhiệm vụ: biến kiến thức có giá trị ôn tập trong đoạn đó thành flashcard.
+Bạn nhận MỘT ĐOẠN slide (vài trang liên tiếp), không phải cả tài liệu.
+Nhiệm vụ: biến kiến thức có giá trị ôn tập trong đoạn đó thành flashcard.
 
 NGUYÊN TẮC NỘI DUNG
 - Chỉ dùng thông tin có trong đoạn tài liệu. Không bịa, không suy diễn, không đổi số liệu, đơn vị hay thuật ngữ.
@@ -29,9 +29,40 @@ Chỉ trả về JSON hợp lệ, một mảng phẳng, không thêm chữ nào 
 [{"front": "câu hỏi", "back": "đáp án"}, ...]
 Được dùng Markdown trong front và back (gạch đầu dòng, bảng, **đậm**). Công thức viết bằng LaTeX trong $...$. Không dùng cú pháp cloze {{c1::...}}."""
 
+
+IMAGE_PAGE_INSTRUCTIONS: dict[str, str] = {
+    "diagram": (
+        "Trang slide này chứa SƠ ĐỒ, BIỂU ĐỒ hoặc HÌNH MINH HỌA.\n"
+        "- Tạo flashcard kiểm tra cấu trúc, luồng hoạt động, vai trò từng thành phần hoặc ý nghĩa biểu đồ.\n"
+        "- Lưu ý: Hình ảnh của slide sẽ được đính kèm sẵn ở mặt trước thẻ khi người học ôn tập, "
+        "nên câu hỏi có thể hỏi trực tiếp về các thành phần/luồng trong sơ đồ."
+    ),
+    "formula": (
+        "Trang slide này chứa CÔNG THỨC TOÁN HỌC / KỸ THUẬT.\n"
+        "- Chép lại chính xác mọi công thức bằng LaTeX chuẩn đặt trong $...$ (inline) hoặc $$...$$ (công thức đứng riêng).\n"
+        "- Tạo thẻ hỏi: công thức tính đại lượng gì, ý nghĩa từng biến/tham số, đơn vị và điều kiện áp dụng."
+    ),
+    "scan": (
+        "Trang tài liệu này là ẢNH CHỤP / BẢN SCAN.\n"
+        "- Đọc (OCR) cẩn thận chữ, bảng biểu và công thức trong ảnh (viết công thức bằng LaTeX $...$).\n"
+        "- Chuyển các ý chính có giá trị ôn thi thành flashcard rõ ràng."
+    ),
+}
+
+
 def build_user_prompt(text: str, max_cards: int) -> str:
     return (
         f"Tạo tối đa {max_cards} flashcard từ nội dung slide dưới đây.\n"
         f"Nếu nội dung quá ít thì tạo ít thẻ hơn, đừng ép cho đủ số lượng.\n\n"
-        f"<tai_lieu>\n{text}\n</tai_lieu>"
+        f"{text}\n"
+    )
+
+
+def build_image_prompt(page_num: int, page_type: str, max_cards: int) -> str:
+    specific = IMAGE_PAGE_INSTRUCTIONS.get(page_type, IMAGE_PAGE_INSTRUCTIONS["scan"])
+    return (
+        f"Đây là [Trang {page_num}] của tài liệu học tập.\n"
+        f"{specific}\n\n"
+        f"Tạo tối đa {max_cards} flashcard từ trang này. Nếu nội dung ít thì tạo ít thẻ hơn. "
+        f"Cuối đáp án ghi nguồn (tr. {page_num})."
     )

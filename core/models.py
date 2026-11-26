@@ -1,6 +1,5 @@
 from dataclasses import dataclass
 from datetime import date, datetime
-
 from core.sm2 import SM2State
 
 
@@ -35,6 +34,7 @@ class Card:
     interval: int
     ease: float
     repetitions: int
+    image_path: str | None = None
 
     def to_state(self) -> SM2State:
         return SM2State(self.repetitions, self.interval, self.ease)

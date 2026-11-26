@@ -1,11 +1,12 @@
 from html import escape
-
+from pathlib import Path
 import streamlit as st
-
 from core.db import get_card, get_due_cards, list_decks, save_review
 from core.models import Card
 from core.quotes import quote_of_the_day
 from core.sm2 import Rating, review
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 RATINGS = [
     ("Again", Rating.AGAIN),
@@ -22,8 +23,7 @@ def render_quote_footer() -> None:
     if q.get("author"):
         line += f" — {escape(q['author'])}"
     st.markdown(
-        f"<div style='text-align:center; color:gray; font-size:0.85rem; "
-        f"margin-top:3rem;'>{line}</div>",
+        f"<div style='text-align:center; opacity:0.75; margin-top:2rem; font-size:0.9rem;'>{line}</div>",
         unsafe_allow_html=True,
     )
 
@@ -45,11 +45,11 @@ def next_card() -> Card | None:
 
 def apply_rating(card: Card, rating: Rating) -> None:
     new_state, next_date = review(card.to_state(), rating)
-    save_review(card.id, new_state, next_date)
+    save_review(card.id, new_state, next_date, rating=rating)
     queue = st.session_state.queue
     queue.pop(0)
     if rating == Rating.AGAIN:
-        queue.append(card.id)   # If forget, met again at the end of the card
+        queue.append(card.id)
     st.session_state.reviewed += 1
     st.session_state.show_answer = False
     st.rerun()
@@ -73,14 +73,26 @@ def deck_label(i: int | None) -> str:
 
 
 c_pick, c_reload = st.columns([4, 1], vertical_alignment="bottom")
-choice = c_pick.selectbox("Chọn deck", options=[None, *by_id], format_func=deck_label)
+if "jump_to_deck" in st.session_state:
+    target = st.session_state.pop("jump_to_deck")
+    if target is None or target in by_id:
+        st.session_state["hoc_deck_select"] = target
+
+choice = c_pick.selectbox(
+    "Chọn deck",
+    options=[None, *by_id],
+    format_func=deck_label,
+    key="hoc_deck_select",
+)
 
 if st.session_state.get("study_choice", "unset") != choice:
     st.session_state.study_choice = choice
     st.session_state.reviewed = 0
     load_queue(choice)
+
 if "queue" not in st.session_state:
     load_queue(choice)
+
 if c_reload.button("Tải lại", help="Lấy lại danh sách thẻ đến hạn"):
     load_queue(choice)
     st.rerun()
@@ -100,6 +112,10 @@ else:
     )
     with st.container(border=True):
         st.markdown(card.front)
+        if card.image_path:
+            img_file = PROJECT_ROOT / card.image_path
+            if img_file.exists():
+                st.image(str(img_file), use_container_width=True)
         if st.session_state.show_answer:
             st.divider()
             st.markdown(card.back)

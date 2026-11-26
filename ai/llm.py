@@ -1,19 +1,21 @@
 import json
 import os
 import re
-from pathlib import Path
 import time
+from pathlib import Path
 from dotenv import load_dotenv
-
-from ai.prompts import SYSTEM_PROMPT, build_user_prompt
+from ai.prompts import SYSTEM_PROMPT, build_image_prompt, build_user_prompt
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 DEFAULT_MODEL = "gemini-3.8-flash"
-MAX_INPUT_CHARS = 12000
-
 FALLBACK_MODEL = "gemini-3.5-flash-lite"
+MAX_INPUT_CHARS = 12000
 RETRY_DELAYS = (2, 5)  # giây chờ giữa các lần thử lại khi model quá tải
+
+
+class LLMError(Exception):
+    """Lỗi có thông điệp thân thiện để hiện thẳng cho người dùng."""
 
 
 def _kind(msg: str) -> str:
@@ -27,10 +29,6 @@ def _kind(msg: str) -> str:
     if any(s in msg for s in ("API key", "401", "403", "UNAUTHENTICATED", "PERMISSION_DENIED")):
         return "auth"
     return "other"
-
-
-class LLMError(Exception):
-    """Lỗi có thông điệp thân thiện để hiện thẳng cho người dùng."""
 
 
 def _collect(node, out: list) -> None:
@@ -63,7 +61,6 @@ def parse_cards(raw: str) -> list[dict]:
 
     found: list[dict] = []
     _collect(data, found)
-
     cards, seen = [], set()
     for item in found:
         front, back = _text(item.get("front")), _text(item.get("back"))
@@ -77,7 +74,6 @@ def _record_usage(model: str) -> None:
     """Đếm số lần gọi thành công. Lỗi ghi DB không được làm hỏng lời gọi."""
     try:
         from core.db import record_usage
-
         record_usage(model)
     except Exception:
         pass
@@ -85,11 +81,11 @@ def _record_usage(model: str) -> None:
 
 def call_model(contents, config) -> str:
     """Gọi Gemini, trả về text. Quá tải thì thử lại, rồi chuyển sang model dự phòng.
-
     Đây là chỗ DUY NHẤT trong project gọi LLM."""
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise LLMError("Chưa có GEMINI_API_KEY trong file .env.")
+
     primary = os.getenv("GEMINI_MODEL", "").strip() or DEFAULT_MODEL
     fallback = os.getenv("GEMINI_FALLBACK_MODEL", FALLBACK_MODEL).strip()
     models = [primary] + ([fallback] if fallback and fallback != primary else [])
@@ -98,6 +94,7 @@ def call_model(contents, config) -> str:
 
     client = genai.Client(api_key=api_key)
     last_kind, last_msg = "other", ""
+
     for model in models:
         for attempt in range(len(RETRY_DELAYS) + 1):
             try:
@@ -105,7 +102,7 @@ def call_model(contents, config) -> str:
                     model=model, contents=contents, config=config
                 )
                 text = response.text or ""
-            except Exception as err:  # SDK ném nhiều loại lỗi khác nhau
+            except Exception as err:
                 last_msg = str(err)
                 last_kind = _kind(last_msg)
                 if last_kind == "busy" and attempt < len(RETRY_DELAYS):
@@ -114,15 +111,22 @@ def call_model(contents, config) -> str:
                 if last_kind in ("busy", "quota", "model"):
                     break  # thử model dự phòng
                 if last_kind == "auth":
-                    raise LLMError(f"Gemini từ chối yêu cầu. Chi tiết từ Google: {last_msg[:300]}") from err
+                    raise LLMError(
+                        f"Gemini từ chối yêu cầu. Chi tiết từ Google: {last_msg[:300]}"
+                    ) from err
                 raise LLMError(f"Lỗi khi gọi Gemini: {last_msg[:300]}") from err
+
             _record_usage(model)
             return text
 
     if last_kind == "busy":
-        raise LLMError("Gemini đang quá tải (đã thử lại và thử cả model dự phòng). Đợi vài phút rồi thử lại.")
+        raise LLMError(
+            "Gemini đang quá tải (đã thử lại và thử cả model dự phòng). Đợi vài phút rồi thử lại."
+        )
     if last_kind == "quota":
-        raise LLMError("Hết quota miễn phí (tạm thời) ở cả hai model. Đợi một lúc hoặc sang ngày mai.")
+        raise LLMError(
+            "Hết quota miễn phí (tạm thời) ở cả hai model. Đợi một lúc hoặc sang ngày mai."
+        )
     raise LLMError(
         f"Không tìm thấy model “{primary}” hoặc model dự phòng. Kiểm tra lại GEMINI_MODEL trong .env."
     )
@@ -142,6 +146,34 @@ def generate_cards(text: str, max_cards: int = 8) -> list[dict]:
     if not cards:
         raise LLMError(
             "Model trả về kết quả không đọc được hoặc không tạo được thẻ. "
+            f"Phần đầu phản hồi: {raw[:200]!r}"
+        )
+    return cards[:max_cards]
+
+
+def generate_cards_from_image(
+    image_bytes: bytes,
+    page_num: int,
+    page_type: str = "diagram",
+    max_cards: int = 5,
+) -> list[dict]:
+    """Gửi ảnh trang slide (PNG) cho Gemini, trả về [{'front': ..., 'back': ...}, ...]."""
+    from google.genai import types
+
+    config = types.GenerateContentConfig(
+        system_instruction=SYSTEM_PROMPT,
+        response_mime_type="application/json",
+        temperature=0.3,
+    )
+    contents = [
+        types.Part.from_bytes(data=image_bytes, mime_type="image/png"),
+        build_image_prompt(page_num, page_type, max_cards),
+    ]
+    raw = call_model(contents, config)
+    cards = parse_cards(raw)
+    if not cards:
+        raise LLMError(
+            f"Trang {page_num}: Model không tạo được thẻ từ ảnh. "
             f"Phần đầu phản hồi: {raw[:200]!r}"
         )
     return cards[:max_cards]

@@ -1,9 +1,17 @@
+from pathlib import Path
 import streamlit as st
-
 from core.db import (
-    add_card, add_deck, delete_card, delete_deck,
-    list_cards, list_decks, list_exams, update_card,
+    add_card,
+    add_deck,
+    delete_card,
+    delete_deck,
+    list_cards,
+    list_decks,
+    list_exams,
+    update_card,
 )
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 st.title("Tạo thẻ")
 
@@ -66,8 +74,15 @@ if not cards:
 for card in cards:
     title = card.front.replace("\n", " ")
     with st.expander(title if len(title) <= 80 else title[:77] + "..."):
+        if card.image_path:
+            img_file = PROJECT_ROOT / card.image_path
+            if img_file.exists():
+                st.image(str(img_file), caption=card.image_path, width=420)
         new_front = st.text_area("Mặt trước", card.front, key=f"front_{card.id}")
         new_back = st.text_area("Mặt sau", card.back, key=f"back_{card.id}")
+        if "$" in new_front or "$" in new_back:
+            st.caption("Xem trước công thức LaTeX:")
+            st.markdown(f"**Hỏi:** {new_front}\n\n**Đáp:** {new_back}")
         c_save, c_del, c_info = st.columns([1, 1, 3], vertical_alignment="center")
         if c_save.button("Lưu", key=f"save_{card.id}"):
             try:
