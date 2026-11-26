@@ -1784,6 +1784,21 @@ function PdfImportDialog({
                         )
                       }
                     />
+                    {/* Ngay dưới ô <input> của mặt trước (front) */}
+                    {c.front.includes("$") && (
+                      <div className="px-3 py-1.5 rounded-md bg-muted/40 border border-border/50 flex items-baseline gap-2">
+                        <span className="text-xs font-medium text-muted-foreground shrink-0">Xem trước:</span>
+                        <MathText content={c.front} className="text-sm" />
+                      </div>
+                    )}
+
+                    {/* Ngay dưới ô <textarea> của mặt sau (back) */}
+                    {c.back.includes("$") && (
+                      <div className="px-3 py-1.5 rounded-md bg-muted/40 border border-border/50 flex items-baseline gap-2">
+                        <span className="text-xs font-medium text-muted-foreground shrink-0">Xem trước:</span>
+                        <MathText content={c.back} className="text-sm" />
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
