@@ -5,10 +5,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from pydantic import BaseModel, Field
 
 from ai.chat import MAX_CONTEXT_CHARS, MAX_HISTORY, chat
@@ -22,6 +23,10 @@ from core.db import (
     add_card,
     add_deck,
     add_exam,
+    authenticate_user,
+    check_and_increment_user_ai_quota,
+    create_user,
+    deck_belongs_to_user,
     delete_card,
     delete_deck,
     delete_exam,
@@ -31,6 +36,7 @@ from core.db import (
     get_overview_stats,
     get_review_counts_by_day,
     get_usage,
+    get_user_by_id,
     init_db,
     list_cards,
     list_decks,
@@ -44,6 +50,10 @@ from core.sm2 import Rating, review
 PROJECT_ROOT = Path(__file__).resolve().parent
 IMAGES_DIR = PROJECT_ROOT / "data" / "images"
 IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+
+SECRET_KEY = os.getenv("SECRET_KEY", "studyflow-dev-secret-change-on-render")
+DAILY_AI_LIMIT = int(os.getenv("DAILY_AI_LIMIT", "30"))
+_serializer = URLSafeTimedSerializer(SECRET_KEY)
 
 app = FastAPI(title="Study Tool API")
 
@@ -65,6 +75,11 @@ def on_startup() -> None:
 
 
 # ---------------- Schemas ----------------
+class AuthIn(BaseModel):
+    username: str
+    password: str
+
+
 class ExamIn(BaseModel):
     name: str
     exam_datetime: str  # ISO string: YYYY-MM-DDTHH:MM
@@ -132,6 +147,34 @@ class TutorChatIn(BaseModel):
 _PDF_STORE: dict[str, dict] = {}
 
 
+# ---------------- Auth Helpers ----------------
+def _make_token(user: dict) -> str:
+    return _serializer.dumps({"id": user["id"], "username": user["username"]})
+
+
+def get_current_user(authorization: str | None = Header(default=None)) -> dict:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401, "Vui lòng đăng nhập để tiếp tục.")
+    token = authorization.split(" ", 1)[1].strip()
+    try:
+        data = _serializer.loads(token, max_age=60 * 60 * 24 * 30)  # Hạn 30 ngày
+    except (BadSignature, SignatureExpired) as err:
+        raise HTTPException(401, "Phiên đăng nhập hết hạn, vui lòng đăng nhập lại.") from err
+    user = get_user_by_id(data["id"])
+    if not user:
+        raise HTTPException(401, "Tài khoản không tồn tại.")
+    return user
+
+
+def _enforce_ai_quota(user: dict) -> None:
+    allowed, used = check_and_increment_user_ai_quota(user["id"], daily_limit=DAILY_AI_LIMIT)
+    if not allowed:
+        raise HTTPException(
+            429,
+            f"Bạn đã dùng hết {DAILY_AI_LIMIT} lượt AI miễn phí hôm nay ({used}/{DAILY_AI_LIMIT}). Quay lại vào ngày mai nhé!",
+        )
+
+
 def _serialize_card(c) -> dict:
     return {
         "id": c.id,
@@ -147,13 +190,37 @@ def _serialize_card(c) -> dict:
     }
 
 
-# ---------------- Dashboard & Exams ----------------
+# ---------------- Auth Routes (Ý B) ----------------
+@app.post("/api/auth/register")
+def api_register(body: AuthIn):
+    try:
+        user = create_user(body.username, body.password)
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
+    return {"token": _make_token(user), "user": user}
+
+
+@app.post("/api/auth/login")
+def api_login(body: AuthIn):
+    user = authenticate_user(body.username, body.password)
+    if not user:
+        raise HTTPException(401, "Sai tên đăng nhập hoặc mật khẩu.")
+    return {"token": _make_token(user), "user": user}
+
+
+@app.get("/api/auth/me")
+def api_me(user: dict = Depends(get_current_user)):
+    return {"user": user}
+
+
+# ---------------- Dashboard & Exams (Ý C) ----------------
 @app.get("/api/dashboard")
-def api_dashboard():
+def api_dashboard(user: dict = Depends(get_current_user)):
+    uid = user["id"]
     now = datetime.now()
-    exams = list_exams()
-    decks = list_decks()
-    stats = get_overview_stats()
+    exams = list_exams(user_id=uid)
+    decks = list_decks(user_id=uid)
+    stats = get_overview_stats(user_id=uid)
 
     exam_items = []
     nearest_summary = None
@@ -172,7 +239,7 @@ def api_dashboard():
         }
         exam_items.append(item)
         if not is_past and nearest_summary is None:
-            ex_stats = get_exam_card_stats(e.id)
+            ex_stats = get_exam_card_stats(e.id, user_id=uid)
             exam_decks = [dk for dk in decks if dk.exam_id == e.id and dk.due_count > 0]
             nearest_summary = {
                 **item,
@@ -189,26 +256,26 @@ def api_dashboard():
 
 
 @app.post("/api/exams")
-def api_add_exam(body: ExamIn):
+def api_add_exam(body: ExamIn, user: dict = Depends(get_current_user)):
     if not body.name.strip():
         raise HTTPException(400, "Tên môn thi không được để trống.")
     try:
         dt = datetime.fromisoformat(body.exam_datetime)
     except ValueError as err:
         raise HTTPException(400, "Định dạng ngày giờ không hợp lệ.") from err
-    exam_id = add_exam(body.name, dt)
+    exam_id = add_exam(body.name, dt, user_id=user["id"])
     return {"id": exam_id}
 
 
 @app.delete("/api/exams/{exam_id}")
-def api_delete_exam(exam_id: int):
-    delete_exam(exam_id)
+def api_delete_exam(exam_id: int, user: dict = Depends(get_current_user)):
+    delete_exam(exam_id, user_id=user["id"])
     return {"ok": True}
 
 
-# ---------------- Decks & Cards ----------------
+# ---------------- Decks & Cards (Ý C) ----------------
 @app.get("/api/decks")
-def api_list_decks():
+def api_list_decks(user: dict = Depends(get_current_user)):
     return [
         {
             "id": d.id,
@@ -219,32 +286,34 @@ def api_list_decks():
             "card_count": d.card_count,
             "due_count": d.due_count,
         }
-        for d in list_decks()
+        for d in list_decks(user_id=user["id"])
     ]
 
 
 @app.post("/api/decks")
-def api_add_deck(body: DeckIn):
+def api_add_deck(body: DeckIn, user: dict = Depends(get_current_user)):
     try:
-        deck_id = add_deck(body.name, body.exam_id)
+        deck_id = add_deck(body.name, body.exam_id, user_id=user["id"])
     except ValueError as err:
         raise HTTPException(400, str(err)) from err
     return {"id": deck_id}
 
 
 @app.delete("/api/decks/{deck_id}")
-def api_delete_deck(deck_id: int):
-    delete_deck(deck_id)
+def api_delete_deck(deck_id: int, user: dict = Depends(get_current_user)):
+    delete_deck(deck_id, user_id=user["id"])
     return {"ok": True}
 
 
 @app.get("/api/decks/{deck_id}/cards")
-def api_list_cards(deck_id: int):
-    return [_serialize_card(c) for c in list_cards(deck_id)]
+def api_list_cards(deck_id: int, user: dict = Depends(get_current_user)):
+    return [_serialize_card(c) for c in list_cards(deck_id, user_id=user["id"])]
 
 
 @app.post("/api/cards")
-def api_add_card(body: CardIn):
+def api_add_card(body: CardIn, user: dict = Depends(get_current_user)):
+    if not deck_belongs_to_user(body.deck_id, user["id"]):
+        raise HTTPException(403, "Không có quyền truy cập bộ thẻ này.")
     try:
         cid = add_card(body.deck_id, body.front, body.back, image_path=body.image_path)
     except ValueError as err:
@@ -253,8 +322,10 @@ def api_add_card(body: CardIn):
 
 
 @app.post("/api/cards/bulk")
-def api_bulk_add_cards(body: BulkCardsIn):
-    existing = {c.front.strip().lower() for c in list_cards(body.deck_id)}
+def api_bulk_add_cards(body: BulkCardsIn, user: dict = Depends(get_current_user)):
+    if not deck_belongs_to_user(body.deck_id, user["id"]):
+        raise HTTPException(403, "Không có quyền truy cập bộ thẻ này.")
+    existing = {c.front.strip().lower() for c in list_cards(body.deck_id, user_id=user["id"])}
     saved = duplicates = 0
     for item in body.cards:
         front, back = item.front.strip(), item.back.strip()
@@ -270,27 +341,26 @@ def api_bulk_add_cards(body: BulkCardsIn):
 
 
 @app.put("/api/cards/{card_id}")
-def api_update_card(card_id: int, body: CardUpdateIn):
+def api_update_card(card_id: int, body: CardUpdateIn, user: dict = Depends(get_current_user)):
     try:
-        update_card(card_id, body.front, body.back)
+        update_card(card_id, body.front, body.back, user_id=user["id"])
     except ValueError as err:
         raise HTTPException(400, str(err)) from err
     return {"ok": True}
 
 
 @app.delete("/api/cards/{card_id}")
-def api_delete_card(card_id: int):
-    delete_card(card_id)
+def api_delete_card(card_id: int, user: dict = Depends(get_current_user)):
+    delete_card(card_id, user_id=user["id"])
     return {"ok": True}
 
 
 @app.get("/api/cards/due")
-def api_due_cards(deck_id: int | None = None):
-    cards = get_due_cards(deck_id)
+def api_due_cards(deck_id: int | None = None, user: dict = Depends(get_current_user)):
+    cards = get_due_cards(deck_id, user_id=user["id"])
     result = []
     for c in cards:
         data = _serialize_card(c)
-        # Tính trước số ngày hiển thị trên 4 nút Again / Hard / Good / Easy
         data["next_intervals"] = {
             "1": 0,
             "3": review(c.to_state(), Rating.HARD)[0].interval,
@@ -302,19 +372,19 @@ def api_due_cards(deck_id: int | None = None):
 
 
 @app.post("/api/cards/{card_id}/review")
-def api_review_card(card_id: int, body: ReviewIn):
-    card = get_card(card_id)
+def api_review_card(card_id: int, body: ReviewIn, user: dict = Depends(get_current_user)):
+    card = get_card(card_id, user_id=user["id"])
     if card is None:
         raise HTTPException(404, "Không tìm thấy thẻ.")
     rating = Rating(body.rating)
     new_state, next_date = review(card.to_state(), rating)
-    save_review(card.id, new_state, next_date, rating=rating)
+    save_review(card.id, new_state, next_date, rating=rating, user_id=user["id"])
     return {"ok": True, "next_review": next_date.isoformat(), "interval": new_state.interval}
 
 
 # ---------------- PDF Studio ----------------
 @app.post("/api/pdf/analyze")
-async def api_analyze_pdf(file: UploadFile = File(...)):
+async def api_analyze_pdf(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(400, "Vui lòng tải lên file định dạng .pdf")
     pdf_bytes = await file.read()
@@ -342,7 +412,8 @@ def api_pdf_page_image(pdf_id: str, page_num: int):
 
 
 @app.post("/api/pdf/generate")
-def api_pdf_generate(body: PdfGenerateIn):
+def api_pdf_generate(body: PdfGenerateIn, user: dict = Depends(get_current_user)):
+    _enforce_ai_quota(user)
     entry = _PDF_STORE.get(body.pdf_id)
     if not entry:
         raise HTTPException(404, "Phiên PDF đã hết hạn, vui lòng upload lại file.")
@@ -406,7 +477,8 @@ def api_pdf_generate(body: PdfGenerateIn):
 
 # ---------------- AI Tutor ----------------
 @app.post("/api/tutor/chat")
-def api_tutor_chat(body: TutorChatIn):
+def api_tutor_chat(body: TutorChatIn, user: dict = Depends(get_current_user)):
+    _enforce_ai_quota(user)
     context = ""
     if body.pdf_id:
         entry = _PDF_STORE.get(body.pdf_id)
@@ -445,10 +517,11 @@ def api_tutor_chat(body: TutorChatIn):
 
 # ---------------- Stats & Backup ----------------
 @app.get("/api/stats")
-def api_stats():
-    daily = get_review_counts_by_day(days=14)
+def api_stats(user: dict = Depends(get_current_user)):
+    uid = user["id"]
+    daily = get_review_counts_by_day(days=14, user_id=uid)
     return {
-        "overview": get_overview_stats(),
+        "overview": get_overview_stats(user_id=uid),
         "daily_reviews": [
             {"date": d.strftime("%d/%m"), "count": cnt} for d, cnt in daily
         ],
@@ -459,14 +532,14 @@ def api_stats():
                 "card_count": d.card_count,
                 "due_count": d.due_count,
             }
-            for d in list_decks()
+            for d in list_decks(user_id=uid)
         ],
         "usage": get_usage(),
     }
 
 
 @app.get("/api/backup/export")
-def api_backup_export():
+def api_backup_export(user: dict = Depends(get_current_user)):
     csv_text = export_cards_csv()
     return Response(
         content=csv_text.encode("utf-8"),
@@ -476,7 +549,7 @@ def api_backup_export():
 
 
 @app.get("/api/backup/sqlite")
-def api_backup_sqlite():
+def api_backup_sqlite(user: dict = Depends(get_current_user)):
     if not DB_PATH.exists():
         raise HTTPException(404, "Chưa có file database.")
     return Response(
@@ -487,10 +560,15 @@ def api_backup_sqlite():
 
 
 @app.post("/api/backup/import")
-async def api_backup_import(file: UploadFile = File(...)):
+async def api_backup_import(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
     raw = await file.read()
     try:
         res = import_cards_csv(raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, ValueError) as err:
         raise HTTPException(400, f"Lỗi đọc file CSV: {err}") from err
     return asdict(res)
+
+# ---------------- Serve Frontend (Production / Render) ----------------
+DIST_DIR = PROJECT_ROOT / "frontend" / "dist"
+if DIST_DIR.exists():
+    app.mount("/", StaticFiles(directory=str(DIST_DIR), html=True), name="spa")

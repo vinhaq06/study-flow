@@ -13,6 +13,7 @@ import {
   Flame,
   GraduationCap,
   Loader2,
+  LogOut,
   MessageSquare,
   Moon,
   Pencil,
@@ -23,6 +24,7 @@ import {
   Sun,
   Trash2,
   Upload,
+  User,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -41,13 +43,18 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { MathText } from "@/components/MathText";
-import { api, jsonPost, jsonPut } from "@/lib/api";
+import { api, downloadAuthFile, getToken, jsonPost, jsonPut, setToken } from "@/lib/api";
 
 type Screen =
   | { name: "home" }
   | { name: "exams" }
   | { name: "deck"; deckId: number }
   | { name: "study"; deckId: number | null; title: string };
+
+interface UserInfo {
+  id: number;
+  username: string;
+}
 
 interface DeckItem {
   id: number;
@@ -98,6 +105,9 @@ function QuoteFooter({ quote, className = "pt-6" }: { quote?: QuoteData | null; 
 }
 
 export default function App() {
+  const [user, setUser] = useState<UserInfo | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+
   const [screen, setScreen] = useState<Screen>({ name: "home" });
   const [dark, setDark] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -112,6 +122,29 @@ export default function App() {
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
   }, [dark]);
+
+  useEffect(() => {
+    const onUnauth = () => {
+      setUser(null);
+      setDashboard(null);
+      setDecks([]);
+      setScreen({ name: "home" });
+    };
+    window.addEventListener("studyflow:unauthorized", onUnauth);
+    return () => window.removeEventListener("studyflow:unauthorized", onUnauth);
+  }, []);
+
+  useEffect(() => {
+    const token = getToken();
+    if (!token) {
+      setAuthChecking(false);
+      return;
+    }
+    api<{ user: UserInfo }>("/api/auth/me")
+      .then((res) => setUser(res.user))
+      .catch(() => setToken(null))
+      .finally(() => setAuthChecking(false));
+  }, []);
 
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.map((t) => (t.id === id ? { ...t, leaving: true } : t)));
@@ -132,6 +165,7 @@ export default function App() {
   );
 
   const refreshAll = useCallback(async () => {
+    if (!getToken()) return;
     const [dash, deckList] = await Promise.all([
       api<any>("/api/dashboard"),
       api<DeckItem[]>("/api/decks"),
@@ -141,8 +175,19 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    refreshAll();
-  }, [refreshAll]);
+    if (user) {
+      refreshAll();
+    }
+  }, [user, refreshAll]);
+
+  const handleLogout = () => {
+    setToken(null);
+    setUser(null);
+    setDashboard(null);
+    setDecks([]);
+    setPdfJob(null);
+    setScreen({ name: "home" });
+  };
 
   const startBackgroundPdfExtract = useCallback(
     async (params: {
@@ -200,6 +245,27 @@ export default function App() {
     [notify]
   );
 
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-background text-foreground flex items-center justify-center">
+        <Loader2 className="h-6 w-6 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <AuthScreen
+        dark={dark}
+        onToggleDark={() => setDark(!dark)}
+        onAuthenticated={(u, token) => {
+          setToken(token);
+          setUser(u);
+        }}
+      />
+    );
+  }
+
   if (screen.name === "study") {
     return (
       <FocusStudyView
@@ -253,8 +319,16 @@ export default function App() {
               <BarChart3 className="h-4 w-4" />
               <span className="hidden sm:inline">Thống kê</span>
             </Button>
-            <Button variant="ghost" size="icon" onClick={() => setDark(!dark)}>
+            <Button variant="ghost" size="icon" onClick={() => setDark(!dark)} title="Đổi giao diện sáng/tối">
               {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </Button>
+            <Separator orientation="vertical" className="h-5 mx-0.5" />
+            <div className="hidden md:flex items-center gap-1.5 text-xs text-muted-foreground px-1.5">
+              <User className="h-3.5 w-3.5" />
+              <span className="font-medium text-foreground max-w-[100px] truncate">{user.username}</span>
+            </div>
+            <Button variant="ghost" size="icon" onClick={handleLogout} title="Đăng xuất">
+              <LogOut className="h-4 w-4 text-muted-foreground hover:text-destructive" />
             </Button>
           </div>
         </div>
@@ -429,6 +503,145 @@ export default function App() {
 }
 
 /* ============================================================================
+   MÀN HÌNH ĐĂNG NHẬP / ĐĂNG KÝ
+============================================================================ */
+function AuthScreen({
+  dark,
+  onToggleDark,
+  onAuthenticated,
+}: {
+  dark: boolean;
+  onToggleDark: () => void;
+  onAuthenticated: (user: UserInfo, token: string) => void;
+}) {
+  const [mode, setMode] = useState<"login" | "register">("login");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!username.trim() || !password) return;
+    setLoading(true);
+    setError("");
+    try {
+      const endpoint = mode === "login" ? "/api/auth/login" : "/api/auth/register";
+      const res = await jsonPost<{ token: string; user: UserInfo }>(endpoint, {
+        username: username.trim(),
+        password,
+      });
+      onAuthenticated(res.user, res.token);
+    } catch (err: any) {
+      setError(err.message || "Có lỗi xảy ra, vui lòng thử lại.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-background text-foreground flex flex-col">
+      <header className="max-w-5xl w-full mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
+        <div className="flex items-center gap-2.5 font-bold text-base tracking-tight">
+          <div className="h-8 w-8 rounded-lg bg-primary text-primary-foreground flex items-center justify-center">
+            <Sparkles className="h-4 w-4" />
+          </div>
+          <span>StudyFlow</span>
+        </div>
+        <Button variant="ghost" size="icon" onClick={onToggleDark}>
+          {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+        </Button>
+      </header>
+
+      <main className="flex-1 flex items-center justify-center px-4 pb-12">
+        <Card className="w-full max-w-sm shadow-sm">
+          <CardHeader className="space-y-1 text-center">
+            <CardTitle className="text-xl font-bold">
+              {mode === "login" ? "Đăng nhập StudyFlow" : "Tạo tài khoản mới"}
+            </CardTitle>
+            <CardDescription>
+              {mode === "login"
+                ? "Đăng nhập để truy cập kho thẻ ôn tập và lịch thi riêng của bạn."
+                : "Mỗi tài khoản có kho flashcard, lịch thi và tiến độ SM-2 độc lập."}
+            </CardDescription>
+          </CardHeader>
+
+          <CardContent>
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium">Tên đăng nhập</label>
+                <Input
+                  autoFocus
+                  placeholder="VD: vinhaq (tối thiểu 3 ký tự)"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium">Mật khẩu</label>
+                <Input
+                  type="password"
+                  placeholder="Tối thiểu 4 ký tự"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+              </div>
+
+              {error && (
+                <div className="rounded-md bg-destructive/10 border border-destructive/30 px-3 py-2 text-xs text-destructive font-medium">
+                  {error}
+                </div>
+              )}
+
+              <Button type="submit" className="w-full" disabled={loading}>
+                {loading
+                  ? "Đang xử lý..."
+                  : mode === "login"
+                    ? "Đăng nhập"
+                    : "Đăng ký & Bắt đầu học"}
+              </Button>
+            </form>
+
+            <div className="mt-4 text-center text-xs text-muted-foreground">
+              {mode === "login" ? (
+                <>
+                  Chưa có tài khoản?{" "}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode("register");
+                      setError("");
+                    }}
+                    className="font-semibold text-primary hover:underline"
+                  >
+                    Tạo tài khoản ngay
+                  </button>
+                </>
+              ) : (
+                <>
+                  Đã có tài khoản?{" "}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode("login");
+                      setError("");
+                    }}
+                    className="font-semibold text-primary hover:underline"
+                  >
+                    Đăng nhập
+                  </button>
+                </>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      </main>
+    </div>
+  );
+}
+
+/* ============================================================================
    KHU VỰC 1: TRANG CHỦ (HOME)
 ============================================================================ */
 function HomeView({
@@ -477,7 +690,7 @@ function HomeView({
     <div className="space-y-8">
       <Card className="border-primary/30 bg-gradient-to-br from-primary/5 via-background to-background">
         <CardContent className="p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             {nearest_exam ? (
               <div
                 onClick={onOpenExams}
@@ -1638,9 +1851,6 @@ function IntegratedTutorTab({
       const res = await jsonPost<any>("/api/tutor/chat", {
         messages: next,
         pdf_id: activePdf?.id ?? null,
-        deck_name: deckName,
-        exam_name: examName ?? null,
-        strict_pdf: Boolean(activePdf),
       });
       setMessages([...next, { role: "assistant", content: res.reply }]);
     } catch (err: any) {
@@ -2035,16 +2245,32 @@ function StatsDialog({
 
             <div className="flex flex-wrap gap-2 items-center justify-between border-t pt-4">
               <div className="flex flex-wrap gap-2">
-                <a href="/api/backup/export">
-                  <Button variant="outline" size="sm" className="gap-1.5">
-                    <Download className="h-3.5 w-3.5" /> Xuất CSV
-                  </Button>
-                </a>
-                <a href="/api/backup/sqlite">
-                  <Button variant="outline" size="sm" className="gap-1.5">
-                    <Download className="h-3.5 w-3.5" /> Tải study.db
-                  </Button>
-                </a>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="gap-1.5"
+                  onClick={() =>
+                    downloadAuthFile("/api/backup/export", "flashcards_backup.csv").catch((e) =>
+                      notify(e.message)
+                    )
+                  }
+                >
+                  <Download className="h-3.5 w-3.5" /> Xuất CSV
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="gap-1.5"
+                  onClick={() =>
+                    downloadAuthFile("/api/backup/sqlite", "study.db").catch((e) =>
+                      notify(e.message)
+                    )
+                  }
+                >
+                  <Download className="h-3.5 w-3.5" /> Tải study.db
+                </Button>
               </div>
 
               <div>
@@ -2067,10 +2293,14 @@ function StatsDialog({
                     if (!file) return;
                     const fd = new FormData();
                     fd.append("file", file);
-                    const res = await api<any>("/api/backup/import", { method: "POST", body: fd });
-                    notify(`Đã nhập ${res.added} thẻ (bỏ qua ${res.skipped_duplicates} trùng).`);
-                    api("/api/stats").then(setStats);
-                    await onImported();
+                    try {
+                      const res = await api<any>("/api/backup/import", { method: "POST", body: fd });
+                      notify(`Đã nhập ${res.added} thẻ (bỏ qua ${res.skipped_duplicates} trùng).`);
+                      api("/api/stats").then(setStats);
+                      await onImported();
+                    } catch (err: any) {
+                      notify(err.message);
+                    }
                     e.target.value = "";
                   }}
                 />
