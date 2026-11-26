@@ -2,8 +2,8 @@
 
 **StudyFlow** is a full-stack, multi-user web application that transforms static lecture slides (PDFs) into active-recall flashcards powered by the **SM-2 Spaced Repetition algorithm** and a **PDF-grounded AI Tutor**.
 
-🔗 **Live Demo:** `https://study-tool-fage.onrender.com/` 
-*(Tip: Register a new account in seconds or use a demo account to explore the workspace.)*
+🔗 **Live Demo:** https://study-tool-fage.onrender.com/
+*(Tip: Hosted on Render's free tier—the first load may take ~30s to wake up. Register an account in seconds to explore the workspace.)*
 
 ---
 
@@ -54,6 +54,7 @@ Students often spend hours passively re-reading lecture slides and manually form
 ```bash
 git clone https://github.com/vinhaq06/study-tool.git
 cd study-tool
+```
 
 ### 2. Backend Setup (FastAPI)
 
@@ -65,3 +66,29 @@ python -m venv .venv
 source .venv/bin/activate
 
 pip install -r requirements.txt
+```
+
+Create a `.env` file in the root directory:
+
+```env
+GEMINI_API_KEYS=your_gemini_api_key_here
+SECRET_KEY=your_local_secret_key
+DAILY_AI_LIMIT=50
+```
+
+Start the API server:
+```
+uvicorn server:app --reload --port 8000
+```
+
+### 3. Frontend Setup (React + Vite)
+
+In a separate terminal:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open `http://localhost:5173` in your browser. *(Note: If `DATABASE_URL` is omitted locally, StudyFlow automatically initializes a local SQLite database at `data/study.db`.)*
