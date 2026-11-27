@@ -30,6 +30,11 @@ SKIP_KEYWORDS = (
     "references",
 )
 
+VISUAL_CUE_RE = re.compile(
+    r"\b(example|ví dụ|figure|fig\.|diagram|sơ đồ|hình|minh họa|graph|tree|cây|đồ thị)\b",
+    re.IGNORECASE,
+)
+
 MATH_CHARS_RE = re.compile(r"[∑∫√≈≠≤≥∞∂∇∆∈∉⊂⊃∪∩∀∃±×÷→←↔⇒⇔αβγδεθλμπσωΦΨΩ^_]")
 BROKEN_FONT_RE = re.compile(r"\ufffd|\(cid:\d+\)")
 EQUATION_RE = re.compile(r"(?<![a-zA-Z])[a-zA-Z]\s*=\s*[^=\s]")
@@ -55,15 +60,12 @@ def _is_skip_slide(number: int, text: str, num_images: int, num_drawings: int) -
     clean = text.strip()
     lower = clean.lower()
 
-    # Trang trắng hoàn toàn (không chữ, không ảnh, không vector)
     if not clean and num_images == 0 and num_drawings == 0:
         return True
 
-    # Chứa từ khóa slide mở đầu / kết thúc và nội dung ngắn
     if len(clean) < 250 and any(kw in lower for kw in SKIP_KEYWORDS):
         return True
 
-    # Trang 1 thường là trang bìa nếu ít chữ và không chứa công thức
     if number == 1 and len(clean) < 120 and not MATH_CHARS_RE.search(clean):
         return True
 
@@ -76,6 +78,17 @@ def _has_heavy_formula(raw_text: str, clean_text: str) -> bool:
     math_hits = len(MATH_CHARS_RE.findall(clean_text))
     eq_hits = len(EQUATION_RE.findall(clean_text))
     return math_hits >= 3 or (math_hits + eq_hits >= 4 and len(clean_text) < 450)
+
+
+def _has_embedded_diagram(clean_text: str, num_images: int, num_drawings: int) -> bool:
+    """Nhận diện trang vừa có chữ giải thích vừa có sơ đồ/cây/đồ thị đi kèm."""
+    if num_images >= 1:
+        return True
+    if num_drawings >= 8:
+        return True
+    if num_drawings >= 4 and VISUAL_CUE_RE.search(clean_text):
+        return True
+    return False
 
 
 def classify_page(
@@ -94,22 +107,32 @@ def classify_page(
     if _has_heavy_formula(raw_text, clean_text):
         return "formula"
 
-    if char_count >= 100:
-        return "text"
-
-    # Ít chữ nhưng có ảnh nhúng và hầu như không có nét vẽ vector -> trang scan
+    # Ít chữ nhưng có ảnh nhúng và không có nét vẽ vector -> trang scan
     if char_count < 30 and num_images >= 1 and num_drawings == 0:
         return "scan"
 
-    # Ít chữ nhưng có hình minh họa hoặc nhiều nét vẽ sơ đồ/biểu đồ
-    if num_images >= 1 or num_drawings >= 5:
+    # Bắt sơ đồ/biểu đồ kể cả khi slide có kèm chữ định nghĩa (>= 100 ký tự)
+    if _has_embedded_diagram(clean_text, num_images, num_drawings):
         return "diagram"
 
-    # Ít chữ nhưng không có hình/công thức (slide tiêu đề chuyển mục)
+    if char_count >= 100:
+        return "text"
+
     if char_count < 45:
         return "skip"
 
     return "text"
+
+
+def _count_meaningful_images(page: pymupdf.Page) -> int:
+    """Đếm ảnh thực sự trên trang, bỏ qua icon/logo nhỏ (< 80x80 px)."""
+    count = 0
+    for img in page.get_images(full=True):
+        width, height = img[2], img[3]
+        if width >= 80 and height >= 80:
+            count += 1
+    return count
+
 
 def _extract_page_markdown(page: pymupdf.Page, repeated: set[str]) -> str:
     """Chuyển trang slide thuần chữ sang Markdown gọn nhẹ, giữ cấu trúc tiêu đề & bullet."""
@@ -151,6 +174,7 @@ def _extract_page_markdown(page: pymupdf.Page, repeated: set[str]) -> str:
 
     return "\n\n".join(md_blocks)
 
+
 def analyze_pdf(pdf_bytes: bytes) -> list[PageInfo]:
     """Đọc toàn bộ PDF, lọc header/footer lặp, phân loại từng trang và convert Markdown cho trang chữ."""
     with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
@@ -159,7 +183,7 @@ def analyze_pdf(pdf_bytes: bytes) -> list[PageInfo]:
             blocks = [b for b in page.get_text("blocks") if b[6] == 0]
             blocks.sort(key=lambda b: (round(b[1] / 12), b[0]))
             text = "\n".join(b[4].strip() for b in blocks if b[4].strip())
-            num_images = len(page.get_images(full=False))
+            num_images = _count_meaningful_images(page)
             num_drawings = len(page.get_drawings())
             raw_pages.append((number, text, num_images, num_drawings))
 
@@ -203,6 +227,7 @@ def analyze_pdf(pdf_bytes: bytes) -> list[PageInfo]:
                 )
             )
     return results
+
 
 def render_page_png(pdf_bytes: bytes, page_number: int, dpi: int = 150) -> bytes:
     """Render 1 trang PDF (1-indexed) thành bytes ảnh PNG."""

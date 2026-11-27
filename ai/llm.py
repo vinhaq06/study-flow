@@ -210,7 +210,14 @@ def generate_cards(text: str, max_cards: int = 8) -> list[dict]:
         response_mime_type="application/json",
         temperature=0.3,
     )
-    raw = call_model(build_user_prompt(text[:MAX_INPUT_CHARS], max_cards), config)
+    prompt = (
+        build_user_prompt(text[:MAX_INPUT_CHARS], max_cards)
+        + "\n\nQUY TẮC BẮT BUỘC: Bạn chỉ nhận được văn bản, KHÔNG có hình ảnh đi kèm. "
+        "TUYỆT ĐỐI KHÔNG tạo câu hỏi phụ thuộc vào hình vẽ, đồ thị hoặc ví dụ trực quan không có trong văn bản "
+        "(cấm dùng các cụm như 'based on the example', 'in the diagram', 'dựa vào hình trên'). "
+        "Mọi câu hỏi phải tự đủ nghĩa (self-contained)."
+    )
+    raw = call_model(prompt, config)
     cards = parse_cards(raw)
     if not cards:
         raise LLMError(
