@@ -26,8 +26,8 @@ class ImportResult:
     skipped_invalid: int
 
 
-def export_cards_csv() -> str:
-    """Xuất toàn bộ thẻ kèm deck, kỳ thi và lịch sử SM-2 ra chuỗi CSV (UTF-8 BOM để mở Excel không lỗi font)."""
+def export_cards_csv(user_id: int = 1) -> str:
+    """Xuất toàn bộ thẻ của user kèm deck, kỳ thi và lịch sử SM-2 ra chuỗi CSV (UTF-8 BOM)."""
     buf = io.StringIO()
     buf.write("\ufeff")
     writer = csv.DictWriter(buf, fieldnames=CSV_COLUMNS)
@@ -50,8 +50,10 @@ def export_cards_csv() -> str:
             FROM cards c
             JOIN decks d ON d.id = c.deck_id
             LEFT JOIN exams e ON e.id = d.exam_id
+            WHERE d.user_id = ?
             ORDER BY COALESCE(e.name, ''), d.name, c.id
-            """
+            """,
+            (user_id,),
         ).fetchall()
 
     for r in rows:
@@ -72,8 +74,8 @@ def export_cards_csv() -> str:
     return buf.getvalue()
 
 
-def import_cards_csv(csv_text: str, default_deck: str = "Imported") -> ImportResult:
-    """Nhập thẻ từ CSV. Tự tạo kỳ thi/deck nếu chưa tồn tại và bỏ qua thẻ trùng (deck + mặt trước)."""
+def import_cards_csv(csv_text: str, default_deck: str = "Imported", user_id: int = 1) -> ImportResult:
+    """Nhập thẻ từ CSV cho user. Tự tạo kỳ thi/deck nếu chưa tồn tại và bỏ qua thẻ trùng."""
     clean_text = csv_text.lstrip("\ufeff")
     reader = csv.DictReader(io.StringIO(clean_text))
     if not reader.fieldnames or "front" not in reader.fieldnames or "back" not in reader.fieldnames:
@@ -85,15 +87,23 @@ def import_cards_csv(csv_text: str, default_deck: str = "Imported") -> ImportRes
     with closing(get_connection()) as conn, conn:
         exams_by_name = {
             r["name"].strip().lower(): r["id"]
-            for r in conn.execute("SELECT id, name FROM exams").fetchall()
+            for r in conn.execute("SELECT id, name FROM exams WHERE user_id = ?", (user_id,)).fetchall()
         }
         decks_by_key = {
             (r["exam_id"], r["name"].strip().lower()): r["id"]
-            for r in conn.execute("SELECT id, name, exam_id FROM decks").fetchall()
+            for r in conn.execute("SELECT id, name, exam_id FROM decks WHERE user_id = ?", (user_id,)).fetchall()
         }
         existing_cards = {
             (r["deck_id"], r["front"].strip().lower())
-            for r in conn.execute("SELECT deck_id, front FROM cards").fetchall()
+            for r in conn.execute(
+                """
+                SELECT c.deck_id, c.front
+                FROM cards c
+                JOIN decks d ON d.id = c.deck_id
+                WHERE d.user_id = ?
+                """,
+                (user_id,),
+            ).fetchall()
         }
 
         for row in reader:
@@ -116,10 +126,10 @@ def import_cards_csv(csv_text: str, default_deck: str = "Imported") -> ImportRes
                     except ValueError:
                         dt_iso = f"{date.today().year}-12-31T08:00"
                     cur = conn.execute(
-                        "INSERT INTO exams (name, exam_datetime) VALUES (?, ?)",
-                        (exam_name, dt_iso),
+                        "INSERT INTO exams (user_id, name, exam_datetime) VALUES (?, ?, ?) RETURNING id",
+                        (user_id, exam_name, dt_iso),
                     )
-                    exam_id = cur.lastrowid
+                    exam_id = cur.fetchone()["id"]
                     exams_by_name[ex_key] = exam_id
 
             deck_name = (row.get("deck_name") or "").strip() or default_deck
@@ -128,10 +138,10 @@ def import_cards_csv(csv_text: str, default_deck: str = "Imported") -> ImportRes
                 deck_id = decks_by_key[d_key]
             else:
                 cur = conn.execute(
-                    "INSERT INTO decks (name, exam_id) VALUES (?, ?)",
-                    (deck_name, exam_id),
+                    "INSERT INTO decks (user_id, name, exam_id) VALUES (?, ?, ?) RETURNING id",
+                    (user_id, deck_name, exam_id),
                 )
-                deck_id = cur.lastrowid
+                deck_id = cur.fetchone()["id"]
                 decks_by_key[d_key] = deck_id
 
             card_key = (deck_id, front.lower())

@@ -10,13 +10,14 @@ from core.sm2 import Rating, review
 def db_(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
     db.init_db()
+    db.create_user("testuser", "password123")
     return db
 
 
 def test_new_card_is_due_today(db_):
     deck = db_.add_deck("Ch1")
     db_.add_card(deck, "Q", "A")
-    assert db_.count_due() == 1
+    assert len(db_.get_due_cards()) == 1
     assert db_.list_decks()[0].due_count == 1
 
 
@@ -26,8 +27,8 @@ def test_review_makes_card_not_due_until_next_day(db_):
     card = db_.get_due_cards()[0]
     new_state, next_date = review(card.to_state(), Rating.GOOD)
     db_.save_review(card.id, new_state, next_date)
-    assert db_.count_due() == 0
-    assert db_.count_due(today=date.today() + timedelta(days=1)) == 1
+    assert len(db_.get_due_cards()) == 0
+    assert len(db_.get_due_cards(today=date.today() + timedelta(days=1))) == 1
 
 
 def test_empty_card_is_rejected(db_):
@@ -55,5 +56,5 @@ def test_due_cards_can_filter_by_deck(db_):
     d1, d2 = db_.add_deck("A"), db_.add_deck("B")
     db_.add_card(d1, "Q1", "A1")
     db_.add_card(d2, "Q2", "A2")
-    assert db_.count_due() == 2
-    assert db_.count_due(deck_id=d1) == 1
+    assert len(db_.get_due_cards()) == 2
+    assert len(db_.get_due_cards(deck_id=d1)) == 1

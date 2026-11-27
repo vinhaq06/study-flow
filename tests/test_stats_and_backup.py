@@ -6,8 +6,9 @@ from core.sm2 import Rating, review
 
 @pytest.fixture
 def isolated_db(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "stats.db")
     db.init_db()
+    db.create_user("testuser", "password123")
     return db
 
 
@@ -56,12 +57,12 @@ def test_exam_card_stats_and_csv_roundtrip(isolated_db):
     isolated_db.delete_exam(exam_id)
     assert isolated_db.list_decks(today=today) == []
 
-    res = backup.import_cards_csv(exported)
+    res = backup.import_cards_csv(exported, user_id=1)
     assert res.added == 2
     assert res.skipped_duplicates == 0
 
     # Import lần 2 không tạo thẻ trùng
-    res_dup = backup.import_cards_csv(exported)
+    res_dup = backup.import_cards_csv(exported, user_id=1)
     assert res_dup.added == 0
     assert res_dup.skipped_duplicates == 2
 
