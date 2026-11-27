@@ -17,6 +17,7 @@ NGUYÊN TẮC THIẾT KẾ THẺ
 - Đáp án chính xác, đủ ý, ngắn gọn; dùng gạch đầu dòng hoặc đánh số khi có nhiều thành phần.
 - Không tạo thẻ trùng nhau bằng cách đổi cách diễn đạt.
 - Cuối đáp án, ghi trang nguồn dạng (tr. N), dựa vào các dấu [Trang N] trong tài liệu.
+- BỎ QUA hoàn toàn thông tin hành chính, mục lục, đề cương môn học (VD: "Lecture 1 gồm những chủ đề gì", "Focus of this chapter", "Mục tiêu môn học", thông tin giảng viên). Chỉ tạo flashcard cho kiến thức chuyên môn, định nghĩa, định lý, công thức và ví dụ giải bài.
 
 NGÔN NGỮ
 - Viết bằng đúng ngôn ngữ của đoạn gốc. Nếu trộn Việt và Anh, viết tiếng Việt và giữ nguyên thuật ngữ tiếng Anh.

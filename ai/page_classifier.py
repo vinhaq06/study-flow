@@ -31,9 +31,11 @@ SKIP_KEYWORDS = (
 )
 
 TOC_HEADER_RE = re.compile(
-    r"^(contents|table of contents|outline|agenda|syllabus|mục lục|nội dung(\s+bài\s+học|\s+chương)?)\s*:?$",
+    r"^(contents|table of contents|outline|agenda|syllabus|course overview|"
+    r"mục lục|nội dung(\s+bài\s+học|\s+chương|\s+môn\s+học)?|cấu trúc\s+chương\s+trình)\s*:?$",
     re.IGNORECASE,
 )
+LECTURE_LIST_RE = re.compile(r"\b(lecture|chương|chapter|part|phần)\s*[1-9]\b", re.IGNORECASE)
 
 VISUAL_CUE_RE = re.compile(
     r"\b(example|ví dụ|figure|fig\.|diagram|sơ đồ|hình|minh họa|graph|tree|cây|đồ thị)\b",
@@ -68,9 +70,13 @@ def _is_skip_slide(number: int, text: str, num_images: int, num_drawings: int) -
     if not clean and num_images == 0 and num_drawings == 0:
         return True
 
-    # Bắt trang mục lục / đề cương dựa vào tiêu đề ở 3 dòng đầu (kể cả khi liệt kê dài)
-    top_lines = [ln.strip() for ln in clean.splitlines()[:3] if ln.strip()]
-    if len(clean) < 900 and any(TOC_HEADER_RE.match(ln) for ln in top_lines):
+    # Quét 6 dòng đầu để tránh bị text sidebar đẩy chữ "Contents" xuống dưới
+    top_lines = [ln.strip() for ln in clean.splitlines()[:6] if ln.strip()]
+    if len(clean) < 1200 and any(TOC_HEADER_RE.match(ln) for ln in top_lines):
+        return True
+
+    # Slide liệt kê từ 3 Lecture/Chương trở lên chắc chắn là trang đề cương môn học
+    if len(clean) < 1200 and len(LECTURE_LIST_RE.findall(clean)) >= 3:
         return True
 
     if len(clean) < 250 and any(kw in lower for kw in SKIP_KEYWORDS):
