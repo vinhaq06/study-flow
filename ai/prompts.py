@@ -24,7 +24,15 @@ AN TOÀN
 ĐỊNH DẠNG ĐẦU RA
 Chỉ trả về JSON hợp lệ, một mảng phẳng, không thêm chữ nào khác, mỗi phần tử chỉ có hai khóa front và back:
 [{"front": "câu hỏi", "back": "đáp án"}, ...]
-Được dùng Markdown trong front và back (gạch đầu dòng, bảng, **đậm**). Công thức viết bằng LaTeX trong $...$. Không dùng cú pháp cloze {{c1::...}}."""
+Được dùng Markdown trong front và back (gạch đầu dòng, bảng, **đậm**).
+Quy tắc viết công thức LaTeX:
+- Ký hiệu đơn lẻ hoặc biểu thức ngắn nằm trong câu (VD: $k$, $x_n = p_n(665 - p_n)$) thì dùng $...$.
+- Mọi công thức có phân số (\frac), tổng (\sum), tích phân (\int) hoặc chuỗi biến đổi dài BẮT BUỘC xuống dòng riêng và đặt trong $$...$$ (display math), tuyệt đối không nhét chung dòng với chữ.
+Không dùng cú pháp cloze {{c1::...}}.Được dùng Markdown trong front và back (gạch đầu dòng, bảng, **đậm**).
+Quy tắc viết công thức LaTeX:
+- Ký hiệu đơn lẻ hoặc biểu thức ngắn nằm trong câu (VD: $k$, $x_n = p_n(665 - p_n)$) thì dùng $...$.
+- Mọi công thức có phân số (\frac), tổng (\sum), tích phân (\int) hoặc chuỗi biến đổi dài BẮT BUỘC xuống dòng riêng và đặt trong $$...$$ (display math), tuyệt đối không nhét chung dòng với chữ.
+Không dùng cú pháp cloze {{c1::...}}."""
 
 
 LANGUAGE_INSTRUCTIONS: dict[str, str] = {
