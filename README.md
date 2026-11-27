@@ -11,7 +11,7 @@
 
 Students often spend hours passively re-reading lecture slides and manually formatting flashcards—especially when dealing with mathematical formulas and diagrams. **StudyFlow** automates the entire study pipeline:
 
-1. **Ingest:** Upload lecture PDFs; the system classifies each page (text, formula, diagram, or scan) and extracts structured Q&A flashcards using multimodal Gemini models.
+1. **Ingest:** Upload lecture PDFs; a zero-token local classifier categorizes each page (`text`, `formula`, `diagram`, or `scan`) and routes them through a cost-optimized hybrid Gemini pipeline to extract structured Q&A flashcards.
 2. **Clarify:** Ask questions in an integrated AI Tutor grounded directly in the uploaded PDF, and convert useful explanations into flashcards with one click.
 3. **Retain:** Schedule reviews automatically using the SM-2 algorithm, prioritized around upcoming exam dates.
 
@@ -30,6 +30,10 @@ Students often spend hours passively re-reading lecture slides and manually form
 
 ## 🏗️ Architecture & Technical Highlights
 
+* **Token & Latency Optimization (Hybrid PDF Pipeline):** Instead of sending raw PDFs or rasterizing every slide into high-res images, `ai/page_classifier.py` uses **PyMuPDF** heuristics (character density, vector drawing operators, math fonts) to classify pages locally at **zero token cost**:
+  * **Zero-Token Junk Filtering:** Automatically skips title slides, tables of contents, and reference pages before any LLM call.
+  * **Markdown Text Chunking:** Extracts clean Markdown from text-heavy slides (stripping repeated headers/footers) and groups adjacent pages into token-efficient batches.
+  * **Selective Multimodal Vision Batching:** Only renders pages containing diagrams, complex formulas, or scans into PNGs, batching multiple visual pages (up to 3 per request) to cut API round-trips, latency, and token overhead while preserving snapshots for visual cards.
 * **Zero-Config Dual-Database Adapter (`core/db.py`):** Engineered a unified SQL execution layer that seamlessly switches between **SQLite** (for zero-setup local development) and **PostgreSQL on Neon** (for persistent cloud production) based on environment variables.
 * **Single-Service Production Deployment:** FastAPI serves both the RESTful API (`/api/*`) and the compiled React Single-Page Application (`frontend/dist`), eliminating CORS overhead and simplifying deployment on **Render**.
 * **Asynchronous Background Extraction:** Long-running PDF AI generation jobs run non-blockingly with live status indicators, allowing users to continue studying while cards are generated.
@@ -40,7 +44,7 @@ Students often spend hours passively re-reading lecture slides and manually form
 
 | Layer | Technologies |
 | :--- | :--- |
-| **Backend** | Python 3.12, FastAPI, Uvicorn, Pydantic, `itsdangerous` |
+| **Backend** | Python 3.13, FastAPI, Uvicorn, Pydantic, `itsdangerous` |
 | **Frontend** | React 18, TypeScript, Vite, Tailwind CSS, shadcn/ui, KaTeX |
 | **AI & Document Processing** | Google Gemini API (`google-genai`), PyMuPDF (`pymupdf`) |
 | **Database** | PostgreSQL (Neon Serverless), SQLite |
@@ -52,7 +56,7 @@ Students often spend hours passively re-reading lecture slides and manually form
 
 ### 1. Clone the repository
 ```bash
-git clone https://github.com/vinhaq06/study-tool.git
+git clone [https://github.com/vinhaq06/study-tool.git](https://github.com/vinhaq06/study-tool.git)
 cd study-tool
 ```
 
@@ -77,7 +81,7 @@ DAILY_AI_LIMIT=50
 ```
 
 Start the API server:
-```
+```bash
 uvicorn server:app --reload --port 8000
 ```
 
@@ -92,3 +96,4 @@ npm run dev
 ```
 
 Open `http://localhost:5173` in your browser. *(Note: If `DATABASE_URL` is omitted locally, StudyFlow automatically initializes a local SQLite database at `data/study.db`.)*
+````[cite: 10]
