@@ -111,11 +111,50 @@ def classify_page(
 
     return "text"
 
+def _extract_page_markdown(page: pymupdf.Page, repeated: set[str]) -> str:
+    """Chuyển trang slide thuần chữ sang Markdown gọn nhẹ, giữ cấu trúc tiêu đề & bullet."""
+    page_dict = page.get_text("dict")
+    blocks = [b for b in page_dict.get("blocks", []) if b.get("type") == 0]
+    blocks.sort(key=lambda b: (round(b["bbox"][1] / 12), b["bbox"][0]))
+
+    sizes = [
+        round(span["size"], 1)
+        for b in blocks
+        for line in b.get("lines", [])
+        for span in line.get("spans", [])
+        if span.get("text", "").strip()
+    ]
+    body_size = Counter(sizes).most_common(1)[0][0] if sizes else 12.0
+
+    md_blocks: list[str] = []
+    for b in blocks:
+        lines_out: list[str] = []
+        max_size = 0.0
+        for line in b.get("lines", []):
+            txt = "".join(s.get("text", "") for s in line.get("spans", [])).strip()
+            if not txt or _norm(txt) in repeated or re.fullmatch(r"\s*\d{1,3}\s*", txt):
+                continue
+            line_size = max((s.get("size", 0) for s in line.get("spans", [])), default=0)
+            max_size = max(max_size, line_size)
+            txt = re.sub(r"^[•▪▸►◦‣]\s*", "- ", txt)
+            lines_out.append(txt)
+
+        if not lines_out:
+            continue
+        joined = " ".join(lines_out) if len(lines_out) == 1 else "\n".join(lines_out)
+        if max_size >= body_size * 1.35 and len(joined) < 120:
+            md_blocks.append(f"## {joined}")
+        elif max_size >= body_size * 1.15 and len(joined) < 120:
+            md_blocks.append(f"### {joined}")
+        else:
+            md_blocks.append(joined)
+
+    return "\n\n".join(md_blocks)
 
 def analyze_pdf(pdf_bytes: bytes) -> list[PageInfo]:
-    """Đọc toàn bộ PDF, lọc header/footer lặp và phân loại từng trang."""
-    raw_pages: list[tuple[int, str, int, int]] = []
+    """Đọc toàn bộ PDF, lọc header/footer lặp, phân loại từng trang và convert Markdown cho trang chữ."""
     with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+        raw_pages: list[tuple[int, str, int, int]] = []
         for number, page in enumerate(doc, start=1):
             blocks = [b for b in page.get_text("blocks") if b[6] == 0]
             blocks.sort(key=lambda b: (round(b[1] / 12), b[0]))
@@ -124,43 +163,46 @@ def analyze_pdf(pdf_bytes: bytes) -> list[PageInfo]:
             num_drawings = len(page.get_drawings())
             raw_pages.append((number, text, num_images, num_drawings))
 
-    # Lọc dòng lặp header/footer nếu tài liệu >= 4 trang
-    repeated: set[str] = set()
-    if len(raw_pages) >= 4:
-        counts: Counter[str] = Counter()
-        for _, text, _, _ in raw_pages:
-            counts.update({_norm(line) for line in text.splitlines() if line.strip()})
-        repeated = {k for k, c in counts.items() if c > len(raw_pages) * 0.5}
+        repeated: set[str] = set()
+        if len(raw_pages) >= 4:
+            counts: Counter[str] = Counter()
+            for _, text, _, _ in raw_pages:
+                counts.update({_norm(line) for line in text.splitlines() if line.strip()})
+            repeated = {k for k, c in counts.items() if c > len(raw_pages) * 0.5}
 
-    results: list[PageInfo] = []
-    for number, raw_text, num_images, num_drawings in raw_pages:
-        if repeated:
-            kept = [
-                line
-                for line in raw_text.splitlines()
-                if line.strip()
-                and _norm(line) not in repeated
-                and not re.fullmatch(r"\s*\d{1,3}\s*", line)
-            ]
-            clean_text = "\n".join(kept)
-        else:
-            clean_text = raw_text
+        results: list[PageInfo] = []
+        for number, raw_text, num_images, num_drawings in raw_pages:
+            if repeated:
+                kept = [
+                    line
+                    for line in raw_text.splitlines()
+                    if line.strip()
+                    and _norm(line) not in repeated
+                    and not re.fullmatch(r"\s*\d{1,3}\s*", line)
+                ]
+                clean_text = "\n".join(kept)
+            else:
+                clean_text = raw_text
 
-        ptype = classify_page(number, raw_text, clean_text, num_images, num_drawings)
-        results.append(
-            PageInfo(
-                number=number,
-                raw_text=raw_text,
-                text=clean_text,
-                char_count=len(clean_text.strip()),
-                num_images=num_images,
-                num_drawings=num_drawings,
-                page_type=ptype,
-                selected=(ptype != "skip"),
+            ptype = classify_page(number, raw_text, clean_text, num_images, num_drawings)
+            if ptype == "text":
+                md_text = _extract_page_markdown(doc[number - 1], repeated)
+                if md_text.strip():
+                    clean_text = md_text
+
+            results.append(
+                PageInfo(
+                    number=number,
+                    raw_text=raw_text,
+                    text=clean_text,
+                    char_count=len(clean_text.strip()),
+                    num_images=num_images,
+                    num_drawings=num_drawings,
+                    page_type=ptype,
+                    selected=(ptype != "skip"),
+                )
             )
-        )
     return results
-
 
 def render_page_png(pdf_bytes: bytes, page_number: int, dpi: int = 150) -> bytes:
     """Render 1 trang PDF (1-indexed) thành bytes ảnh PNG."""

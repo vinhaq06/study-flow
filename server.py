@@ -1,5 +1,6 @@
 import hashlib
 import os
+import re
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -13,9 +14,8 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from pydantic import BaseModel, Field
 
 from ai.chat import MAX_CONTEXT_CHARS, MAX_HISTORY, chat
-from ai.llm import DEFAULT_MODEL, LLMError, generate_cards, generate_cards_from_image
+from ai.llm import DEFAULT_MODEL, LLMError, generate_cards, generate_cards_from_image, generate_cards_from_images_batch
 from ai.page_classifier import PAGE_TYPE_LABELS, analyze_pdf, render_page_png
-from ai.pdf_reader import PageText, group_pages, pages_to_text
 from core.backup import export_cards_csv, import_cards_csv
 from core.countdown import status_color, time_left
 from core.db import (
@@ -427,48 +427,69 @@ def api_pdf_generate(body: PdfGenerateIn, user: dict = Depends(get_current_user)
     generated: list[dict] = []
     errors: list[str] = []
 
-    text_nums = [p.number for p in active if p.page_type == "text"]
+    text_nums = sorted(p.number for p in active if p.page_type == "text" and p.number in pages_by_num)
     if text_nums:
-        text_pages = [
-            PageText(n, pages_by_num[n].text) for n in sorted(text_nums) if n in pages_by_num
-        ]
-        for g in group_pages(text_pages, size=body.group_size):
+        # Gom nhóm trang Markdown theo group_size và giới hạn 6000 ký tự/lô
+        batches: list[list[int]] = []
+        cur_nums: list[int] = []
+        cur_chars = 0
+        for n in text_nums:
+            t = pages_by_num[n].text.strip()
+            if not t:
+                continue
+            if cur_nums and (len(cur_nums) >= body.group_size or cur_chars + len(t) > 6000):
+                batches.append(cur_nums)
+                cur_nums, cur_chars = [], 0
+            cur_nums.append(n)
+            cur_chars += len(t)
+        if cur_nums:
+            batches.append(cur_nums)
+
+        for nums in batches:
+            src = f"Trang {nums[0]}" if len(nums) == 1 else f"Trang {nums[0]}-{nums[-1]}"
+            combined_md = "\n\n".join(f"[Trang {n}]\n{pages_by_num[n].text}" for n in nums)
             try:
-                cards = generate_cards(g.text, max_cards=body.max_cards_text)
+                cards = generate_cards(combined_md, max_cards=body.max_cards_text)
             except LLMError as err:
-                errors.append(f"{g.label}: {err}")
+                errors.append(f"{src}: {err}")
             else:
-                src = g.label.split(" (")[0]
                 for c in cards:
                     generated.append(
                         {"source": src, "front": c["front"], "back": c["back"], "image_path": ""}
                     )
 
-    for p in active:
-        if p.page_type not in ("diagram", "formula", "scan"):
-            continue
-        try:
-            png = render_page_png(pdf_bytes, p.number, dpi=150)
-            cards = generate_cards_from_image(
-                png, page_num=p.number, page_type=p.page_type, max_cards=body.max_cards_img
-            )
-        except LLMError as err:
-            errors.append(f"Trang {p.number}: {err}")
-            continue
+    vision_pages = [p for p in active if p.page_type in ("diagram", "formula", "scan")]
+    BATCH_IMG_SIZE = 3
+    for i in range(0, len(vision_pages), BATCH_IMG_SIZE):
+        batch = vision_pages[i : i + BATCH_IMG_SIZE]
+        batch_items: list[tuple[int, str, bytes]] = []
+        rel_img_by_page: dict[int, str] = {}
 
-        rel_img = ""
-        if p.page_type == "diagram" and cards:
-            img_file = IMAGES_DIR / f"{body.pdf_id}_p{p.number}.png"
-            img_file.write_bytes(png)
-            rel_img = f"data/images/{body.pdf_id}_p{p.number}.png"
+        for p in batch:
+            png = render_page_png(pdf_bytes, p.number, dpi=140)
+            batch_items.append((p.number, p.page_type, png))
+            if p.page_type == "diagram":
+                img_file = IMAGES_DIR / f"{body.pdf_id}_p{p.number}.png"
+                img_file.write_bytes(png)
+                rel_img_by_page[p.number] = f"data/images/{body.pdf_id}_p{p.number}.png"
+
+        try:
+            cards = generate_cards_from_images_batch(batch_items, max_cards_per_page=body.max_cards_img)
+        except LLMError as err:
+            lbl = ", ".join(str(p.number) for p in batch)
+            errors.append(f"Trang {lbl}: {err}")
+            continue
 
         for c in cards:
+            # Bắt số trang từ "(tr. N)" ở cuối đáp án để gắn đúng ảnh sơ đồ
+            m = re.search(r"\(tr\.\s*(\d+)\)", c["back"])
+            p_num = int(m.group(1)) if m else batch[0].number
             generated.append(
                 {
-                    "source": f"Trang {p.number}",
+                    "source": f"Trang {p_num}",
                     "front": c["front"],
                     "back": c["back"],
-                    "image_path": rel_img,
+                    "image_path": rel_img_by_page.get(p_num, ""),
                 }
             )
 
@@ -490,16 +511,15 @@ def api_tutor_chat(body: TutorChatIn, user: dict = Depends(get_current_user)):
         pages = entry["pages"]
         lo = max(1, body.page_start or 1)
         hi = min(len(pages), body.page_end or len(pages))
-        readable = [
-            PageText(
-                p.number,
-                p.text.strip()
-                or f"(Trang {p.number} là hình ảnh/sơ đồ/scan chưa có văn bản trích xuất sẵn)",
-            )
-            for p in pages
-            if lo <= p.number <= hi
-        ]
-        context = pages_to_text(readable, lo, hi)
+        chunks = []
+        for p in pages:
+            if lo <= p.number <= hi:
+                body_txt = (
+                    p.text.strip()
+                    or f"(Trang {p.number} là hình ảnh/sơ đồ/scan chưa có văn bản trích xuất sẵn)"
+                )
+                chunks.append(f"[Trang {p.number}]\n{body_txt}")
+        context = "\n\n".join(chunks)
 
     try:
         reply = chat([m.model_dump() for m in body.messages], context=context or None)

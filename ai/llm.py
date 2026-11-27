@@ -246,3 +246,36 @@ def generate_cards_from_image(
             f"Phần đầu phản hồi: {raw[:200]!r}"
         )
     return cards[:max_cards]
+
+def generate_cards_from_images_batch(
+    items: list[tuple[int, str, bytes]],
+    max_cards_per_page: int = 3,
+) -> list[dict]:
+    """Gom nhiều trang ảnh/công thức vào 1 lần gọi Gemini để tiết kiệm token SYSTEM_PROMPT và RPM."""
+    from google.genai import types
+
+    config = types.GenerateContentConfig(
+        system_instruction=SYSTEM_PROMPT,
+        response_mime_type="application/json",
+        temperature=0.3,
+    )
+    contents: list = []
+    meta_desc: list[str] = []
+    for page_num, page_type, img_bytes in items:
+        contents.append(types.Part.from_bytes(data=img_bytes, mime_type="image/png"))
+        contents.append(types.Part(text=f"[Ảnh phía trên là Trang {page_num} - loại: {page_type}]"))
+        meta_desc.append(f"Trang {page_num} ({page_type})")
+
+    prompt = (
+        f"Bạn nhận được {len(items)} trang slide: {', '.join(meta_desc)}.\n"
+        f"- Với trang formula: chép chính xác công thức bằng LaTeX ($...$ hoặc $$...$$), giải thích biến & điều kiện.\n"
+        f"- Với trang diagram/scan: đọc chữ/sơ đồ và hỏi về cấu trúc, luồng hoạt động, ý nghĩa.\n"
+        f"- Tạo tối đa {max_cards_per_page} flashcard cho MỖI trang. Cuối mỗi đáp án BẮT BUỘC ghi đúng số trang dạng (tr. N)."
+    )
+    contents.append(types.Part(text=prompt))
+
+    raw = call_model(contents, config)
+    cards = parse_cards(raw)
+    if not cards:
+        raise LLMError(f"Không tạo được thẻ từ nhóm trang ảnh. Phản hồi: {raw[:200]!r}")
+    return cards
