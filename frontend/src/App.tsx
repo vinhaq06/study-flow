@@ -166,6 +166,20 @@ export default function App() {
     [dismissToast]
   );
 
+  const pdfAbortRef = useRef<AbortController | null>(null);
+
+  const cancelPdfExtract = useCallback(
+    (showToast = true) => {
+      if (pdfAbortRef.current) {
+        pdfAbortRef.current.abort();
+        pdfAbortRef.current = null;
+      }
+      setPdfJob(null);
+      if (showToast) notify("Đã hủy trích xuất PDF.");
+    },
+    [notify]
+  );
+
   const refreshAll = useCallback(async () => {
     if (!getToken()) return;
     const [dash, deckList] = await Promise.all([
@@ -200,6 +214,10 @@ export default function App() {
       pages: any[];
       language?: string;
     }) => {
+      pdfAbortRef.current?.abort();
+      const controller = new AbortController();
+      pdfAbortRef.current = controller;
+
       setPdfJob({
         status: "extracting",
         deckId: params.deckId,
@@ -209,14 +227,19 @@ export default function App() {
       });
 
       try {
-        const res = await jsonPost<any>("/api/pdf/generate", {
-          pdf_id: params.pdfId,
-          language: params.language ?? "vi_en",
-          pages: params.pages.map((p) => ({
-            number: p.number,
-            page_type: p.page_type,
-            selected: p.selected,
-          })),
+        const res = await api<any>("/api/pdf/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            pdf_id: params.pdfId,
+            language: params.language ?? "vi_en",
+            pages: params.pages.map((p) => ({
+              number: p.number,
+              page_type: p.page_type,
+              selected: p.selected,
+            })),
+          }),
         });
         const cards = res.cards ?? [];
         const errMsg = res.errors?.[0];
@@ -242,8 +265,13 @@ export default function App() {
           cards,
         });
       } catch (e: any) {
+        if (e?.name === "AbortError") return;
         notify(e.message || "Lỗi khi trích xuất PDF.");
         setPdfJob(null);
+      } finally {
+        if (pdfAbortRef.current === controller) {
+          pdfAbortRef.current = null;
+        }
       }
     },
     [notify]
@@ -361,6 +389,14 @@ export default function App() {
                   }}
                 >
                   Mở
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 text-xs text-destructive hover:text-destructive shrink-0"
+                  onClick={() => cancelPdfExtract(true)}
+                >
+                  Hủy
                 </Button>
               </>
             ) : pdfJob.status === "empty" ? (
@@ -480,7 +516,7 @@ export default function App() {
             pdfJob={pdfJob}
             reopenPdfTrigger={reopenPdfTrigger}
             onStartPdfExtract={startBackgroundPdfExtract}
-            onClearPdfJob={() => setPdfJob(null)}
+            onClearPdfJob={() => cancelPdfExtract(pdfJob?.status === "extracting")}
             onUpdatePdfJobCards={(cards) =>
               setPdfJob((prev) => (prev ? { ...prev, cards } : null))
             }
@@ -1658,9 +1694,14 @@ function PdfImportDialog({
                   </div>
                 </div>
               </div>
-              <Button size="sm" variant="outline" className="shrink-0" onClick={() => onOpenChange(false)}>
-                Ẩn xuống nền
-              </Button>
+              <div className="flex items-center gap-2 shrink-0">
+                <Button size="sm" variant="destructive" onClick={onClearJob}>
+                  Hủy
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => onOpenChange(false)}>
+                  Ẩn xuống nền
+                </Button>
+              </div>
             </div>
           )}
 
