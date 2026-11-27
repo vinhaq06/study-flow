@@ -126,6 +126,7 @@ class PdfPagePlan(BaseModel):
 class PdfGenerateIn(BaseModel):
     pdf_id: str
     pages: list[PdfPagePlan]
+    language: Literal["vi_en", "source", "en"] = "vi_en"
     group_size: int = Field(default=4, ge=2, le=6)
     max_cards_text: int = Field(default=8, ge=1, le=15)
     max_cards_img: int = Field(default=3, ge=1, le=8)
@@ -449,7 +450,7 @@ def api_pdf_generate(body: PdfGenerateIn, user: dict = Depends(get_current_user)
             src = f"Trang {nums[0]}" if len(nums) == 1 else f"Trang {nums[0]}-{nums[-1]}"
             combined_md = "\n\n".join(f"[Trang {n}]\n{pages_by_num[n].text}" for n in nums)
             try:
-                cards = generate_cards(combined_md, max_cards=body.max_cards_text)
+                cards = generate_cards(combined_md, max_cards=body.max_cards_text, language=body.language)
             except LLMError as err:
                 errors.append(f"{src}: {err}")
             else:
@@ -474,7 +475,9 @@ def api_pdf_generate(body: PdfGenerateIn, user: dict = Depends(get_current_user)
                 rel_img_by_page[p.number] = f"data/images/{body.pdf_id}_p{p.number}.png"
 
         try:
-            cards = generate_cards_from_images_batch(batch_items, max_cards_per_page=body.max_cards_img)
+            cards = generate_cards_from_images_batch(
+                batch_items, max_cards_per_page=body.max_cards_img, language=body.language
+                )
         except LLMError as err:
             lbl = ", ".join(str(p.number) for p in batch)
             errors.append(f"Trang {lbl}: {err}")

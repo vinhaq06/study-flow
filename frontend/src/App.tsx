@@ -1,5 +1,6 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowDownAZ,
   ArrowLeft,
   BarChart3,
   BookOpen,
@@ -20,6 +21,7 @@ import {
   Play,
   Plus,
   Search,
+  Shuffle,
   Sparkles,
   Sun,
   Trash2,
@@ -196,6 +198,7 @@ export default function App() {
       pdfId: string;
       filename: string;
       pages: any[];
+      language?: string;
     }) => {
       setPdfJob({
         status: "extracting",
@@ -208,6 +211,7 @@ export default function App() {
       try {
         const res = await jsonPost<any>("/api/pdf/generate", {
           pdf_id: params.pdfId,
+          language: params.language ?? "vi_en",
           pages: params.pages.map((p) => ({
             number: p.number,
             page_type: p.page_type,
@@ -1246,6 +1250,7 @@ function DeckWorkspaceView({
     pdfId: string;
     filename: string;
     pages: any[];
+    language?: string;
   }) => Promise<void>;
   onClearPdfJob: () => void;
   onUpdatePdfJobCards: (cards: any[]) => void;
@@ -1588,6 +1593,7 @@ function PdfImportDialog({
     pdfId: string;
     filename: string;
     pages: any[];
+    language?: string;
   }) => Promise<void>;
   onClearJob: () => void;
   onUpdateJobCards: (cards: any[]) => void;
@@ -1598,6 +1604,7 @@ function PdfImportDialog({
   const [pdfData, setPdfData] = useState<any>(null);
   const [pages, setPages] = useState<any[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [language, setLanguage] = useState("vi_en");
 
   const isExtracting = job?.status === "extracting";
   const generated = job?.status === "ready" ? job.cards : [];
@@ -1659,24 +1666,37 @@ function PdfImportDialog({
 
           {pdfData && !isExtracting && generated.length === 0 && (
             <div className="space-y-3 min-w-0">
-              <div className="flex items-center justify-between gap-3 min-w-0">
-                <span className="text-sm font-medium truncate min-w-0">{pdfData.filename}</span>
-                <Button
-                  size="sm"
-                  className="shrink-0"
-                  disabled={uploading}
-                  onClick={() =>
-                    onStartExtract({
-                      deckId: deck.id,
-                      deckName: deck.name,
-                      pdfId: pdfData.pdf_id,
-                      filename: pdfData.filename,
-                      pages,
-                    })
-                  }
-                >
-                  Sinh thẻ bằng AI
-                </Button>
+              <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                <span className="text-sm font-medium truncate min-w-0 flex-1">
+                  {pdfData.filename}
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <select
+                    className="h-8 rounded-md border bg-background px-2.5 text-xs font-medium"
+                    value={language}
+                    onChange={(e) => setLanguage(e.target.value)}
+                  >
+                    <option value="vi_en">Tiếng Việt + Thuật ngữ gốc</option>
+                    <option value="source">Theo ngôn ngữ slide</option>
+                    <option value="en">Tiếng Anh 100%</option>
+                  </select>
+                  <Button
+                    size="sm"
+                    disabled={uploading}
+                    onClick={() =>
+                      onStartExtract({
+                        deckId: deck.id,
+                        deckName: deck.name,
+                        pdfId: pdfData.pdf_id,
+                        filename: pdfData.filename,
+                        pages,
+                        language,
+                      })
+                    }
+                  >
+                    Sinh thẻ bằng AI
+                  </Button>
+                </div>
               </div>
               <div className="max-h-64 overflow-y-auto overflow-x-hidden space-y-1.5 border rounded-lg p-2">
                 {pages.map((p, idx) => (
@@ -2001,6 +2021,21 @@ function IntegratedTutorTab({
 /* ============================================================================
    KHU VỰC 3: PHÒNG HỌC TẬP TRUNG (FOCUS STUDY MODE)
 ============================================================================ */
+function extractPageNum(card: CardItem): number {
+  const m = `${card.back} ${card.front}`.match(/\(tr\.\s*(\d+)\)/i);
+  return m ? parseInt(m[1], 10) : Number.MAX_SAFE_INTEGER;
+}
+function sortCardsByPage(cards: CardItem[]): CardItem[] {
+  return [...cards].sort((a, b) => extractPageNum(a) - extractPageNum(b) || a.id - b.id);
+}
+function shuffleCards(cards: CardItem[]): CardItem[] {
+  const arr = [...cards];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
 function FocusStudyView({
   deckId,
   title,
@@ -2017,15 +2052,22 @@ function FocusStudyView({
   const [completedUnique, setCompletedUnique] = useState(0);
   const [flipped, setFlipped] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [orderMode, setOrderMode] = useState<"page" | "random">("page");
 
   useEffect(() => {
     const q = deckId === null ? "" : `?deck_id=${deckId}`;
     api<CardItem[]>(`/api/cards/due${q}`).then((cards) => {
-      setQueue(cards);
+      setQueue(sortCardsByPage(cards));
       setInitialTotal(cards.length);
       setLoading(false);
     });
   }, [deckId]);
+
+  const switchOrderMode = (mode: "page" | "random") => {
+    setOrderMode(mode);
+    setFlipped(false);
+    setQueue((prev) => (mode === "page" ? sortCardsByPage(prev) : shuffleCards(prev)));
+  };
 
   const current = queue[0];
 
@@ -2072,14 +2114,36 @@ function FocusStudyView({
         <Button variant="ghost" size="icon" onClick={onExit} title="Thoát (Esc)">
           <X className="h-5 w-5" />
         </Button>
-        <div className="flex-1 space-y-1.5">
+        <div className="flex-1 space-y-1.5 min-w-0">
           <div className="flex justify-between text-xs text-muted-foreground">
             <span className="font-medium text-foreground truncate">{title}</span>
-            <span>
+            <span className="shrink-0 ml-2">
               {completedUnique} / {initialTotal} thẻ
             </span>
           </div>
           <Progress value={progressPct} className="h-2" />
+        </div>
+        <div className="flex items-center gap-1 rounded-lg border p-0.5 bg-muted/40 shrink-0">
+          <Button
+            type="button"
+            variant={orderMode === "page" ? "secondary" : "ghost"}
+            size="sm"
+            className="h-7 px-2 text-xs gap-1"
+            onClick={() => switchOrderMode("page")}
+          >
+            <ArrowDownAZ className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Theo trang</span>
+          </Button>
+          <Button
+            type="button"
+            variant={orderMode === "random" ? "secondary" : "ghost"}
+            size="sm"
+            className="h-7 px-2 text-xs gap-1"
+            onClick={() => switchOrderMode("random")}
+          >
+            <Shuffle className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Ngẫu nhiên</span>
+          </Button>
         </div>
       </header>
 

@@ -5,7 +5,7 @@ import threading
 import time
 from pathlib import Path
 from dotenv import load_dotenv
-from ai.prompts import SYSTEM_PROMPT, build_image_prompt, build_user_prompt
+from ai.prompts import SYSTEM_PROMPT, build_image_prompt, build_user_prompt, get_language_instruction
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
@@ -201,7 +201,7 @@ def call_model(contents, config) -> str:
     )
 
 
-def generate_cards(text: str, max_cards: int = 8) -> list[dict]:
+def generate_cards(text: str, max_cards: int = 8, language: str = "vi_en") -> list[dict]:
     """Gửi đoạn text cho Gemini, trả về [{'front': ..., 'back': ...}, ...]."""
     from google.genai import types
 
@@ -211,7 +211,7 @@ def generate_cards(text: str, max_cards: int = 8) -> list[dict]:
         temperature=0.3,
     )
     prompt = (
-        build_user_prompt(text[:MAX_INPUT_CHARS], max_cards)
+        build_user_prompt(text[:MAX_INPUT_CHARS], max_cards, language)
         + "\n\nQUY TẮC BẮT BUỘC: Bạn chỉ nhận được văn bản, KHÔNG có hình ảnh đi kèm. "
         "TUYỆT ĐỐI KHÔNG tạo câu hỏi phụ thuộc vào hình vẽ, đồ thị hoặc ví dụ trực quan không có trong văn bản "
         "(cấm dùng các cụm như 'based on the example', 'in the diagram', 'dựa vào hình trên'). "
@@ -232,6 +232,7 @@ def generate_cards_from_image(
     page_num: int,
     page_type: str = "diagram",
     max_cards: int = 5,
+    language: str = "vi_en",
 ) -> list[dict]:
     """Gửi ảnh trang slide (PNG) cho Gemini, trả về [{'front': ..., 'back': ...}, ...]."""
     from google.genai import types
@@ -243,7 +244,7 @@ def generate_cards_from_image(
     )
     contents = [
         types.Part.from_bytes(data=image_bytes, mime_type="image/png"),
-        build_image_prompt(page_num, page_type, max_cards),
+        build_image_prompt(page_num, page_type, max_cards, language),
     ]
     raw = call_model(contents, config)
     cards = parse_cards(raw)
@@ -254,9 +255,11 @@ def generate_cards_from_image(
         )
     return cards[:max_cards]
 
+
 def generate_cards_from_images_batch(
     items: list[tuple[int, str, bytes]],
     max_cards_per_page: int = 3,
+    language: str = "vi_en",
 ) -> list[dict]:
     """Gom nhiều trang ảnh/công thức vào 1 lần gọi Gemini để tiết kiệm token SYSTEM_PROMPT và RPM."""
     from google.genai import types
@@ -274,6 +277,7 @@ def generate_cards_from_images_batch(
         meta_desc.append(f"Trang {page_num} ({page_type})")
 
     prompt = (
+        f"{get_language_instruction(language)}\n\n"
         f"Bạn nhận được {len(items)} trang slide: {', '.join(meta_desc)}.\n"
         f"- Với trang formula: chép chính xác công thức bằng LaTeX ($...$ hoặc $$...$$), giải thích biến & điều kiện.\n"
         f"- Với trang diagram/scan: đọc chữ/sơ đồ và hỏi về cấu trúc, luồng hoạt động, ý nghĩa.\n"
