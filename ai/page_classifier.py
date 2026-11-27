@@ -30,6 +30,11 @@ SKIP_KEYWORDS = (
     "references",
 )
 
+TOC_HEADER_RE = re.compile(
+    r"^(contents|table of contents|outline|agenda|syllabus|mục lục|nội dung(\s+bài\s+học|\s+chương)?)\s*:?$",
+    re.IGNORECASE,
+)
+
 VISUAL_CUE_RE = re.compile(
     r"\b(example|ví dụ|figure|fig\.|diagram|sơ đồ|hình|minh họa|graph|tree|cây|đồ thị)\b",
     re.IGNORECASE,
@@ -61,6 +66,11 @@ def _is_skip_slide(number: int, text: str, num_images: int, num_drawings: int) -
     lower = clean.lower()
 
     if not clean and num_images == 0 and num_drawings == 0:
+        return True
+
+    # Bắt trang mục lục / đề cương dựa vào tiêu đề ở 3 dòng đầu (kể cả khi liệt kê dài)
+    top_lines = [ln.strip() for ln in clean.splitlines()[:3] if ln.strip()]
+    if len(clean) < 900 and any(TOC_HEADER_RE.match(ln) for ln in top_lines):
         return True
 
     if len(clean) < 250 and any(kw in lower for kw in SKIP_KEYWORDS):
@@ -124,11 +134,24 @@ def classify_page(
     return "text"
 
 
-def _count_meaningful_images(page: pymupdf.Page) -> int:
-    """Đếm ảnh thực sự trên trang, bỏ qua icon/logo nhỏ (< 80x80 px)."""
+def _find_repeated_image_xrefs(doc: pymupdf.Document) -> set[int]:
+    """Tìm các ảnh (logo trường, watermark template) lặp lại trên >40% số trang."""
+    if len(doc) < 4:
+        return set()
+    xref_counts: Counter[int] = Counter()
+    for page in doc:
+        page_xrefs = {img[0] for img in page.get_images(full=True)}
+        xref_counts.update(page_xrefs)
+    return {xref for xref, count in xref_counts.items() if count > len(doc) * 0.4}
+
+
+def _count_meaningful_images(page: pymupdf.Page, ignored_xrefs: set[int]) -> int:
+    """Đếm ảnh nội dung thực sự trên trang, bỏ qua logo lặp lại và icon nhỏ (< 80x80 px)."""
     count = 0
     for img in page.get_images(full=True):
-        width, height = img[2], img[3]
+        xref, width, height = img[0], img[2], img[3]
+        if xref in ignored_xrefs:
+            continue
         if width >= 80 and height >= 80:
             count += 1
     return count
@@ -176,14 +199,15 @@ def _extract_page_markdown(page: pymupdf.Page, repeated: set[str]) -> str:
 
 
 def analyze_pdf(pdf_bytes: bytes) -> list[PageInfo]:
-    """Đọc toàn bộ PDF, lọc header/footer lặp, phân loại từng trang và convert Markdown cho trang chữ."""
+    """Đọc toàn bộ PDF, lọc header/footer/logo lặp, phân loại từng trang và convert Markdown cho trang chữ."""
     with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+        ignored_xrefs = _find_repeated_image_xrefs(doc)
         raw_pages: list[tuple[int, str, int, int]] = []
         for number, page in enumerate(doc, start=1):
             blocks = [b for b in page.get_text("blocks") if b[6] == 0]
             blocks.sort(key=lambda b: (round(b[1] / 12), b[0]))
             text = "\n".join(b[4].strip() for b in blocks if b[4].strip())
-            num_images = _count_meaningful_images(page)
+            num_images = _count_meaningful_images(page, ignored_xrefs)
             num_drawings = len(page.get_drawings())
             raw_pages.append((number, text, num_images, num_drawings))
 
