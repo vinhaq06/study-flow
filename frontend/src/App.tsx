@@ -2216,13 +2216,6 @@ function FocusStudyView({
                 <div className="space-y-3">
                   <Badge variant="outline">Câu hỏi</Badge>
                   <MathText content={current.front} className="text-lg font-medium" />
-                  {current.image_path && (
-                    <img
-                      src={current.image_path}
-                      alt="Minh họa"
-                      className="mt-4 rounded-lg border max-h-72 mx-auto"
-                    />
-                  )}
                 </div>
 
                 {flipped && (
@@ -2231,6 +2224,16 @@ function FocusStudyView({
                     <div className="space-y-3 animate-in fade-in duration-200">
                       <Badge variant="secondary">Đáp án</Badge>
                       <MathText content={current.back} className="text-base" />
+                      {current.image_path && (
+                        <img
+                          src={current.image_path}
+                          alt="Slide đối chiếu"
+                          onError={(e) => {
+                            e.currentTarget.style.display = "none";
+                          }}
+                          className="mt-4 rounded-lg border max-h-72 mx-auto"
+                        />
+                      )}
                     </div>
                   </>
                 )}

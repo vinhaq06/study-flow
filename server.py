@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
@@ -413,7 +413,7 @@ def api_pdf_page_image(pdf_id: str, page_num: int):
 
 
 @app.post("/api/pdf/generate")
-def api_pdf_generate(body: PdfGenerateIn, user: dict = Depends(get_current_user)):
+async def api_pdf_generate(body: PdfGenerateIn, request: Request, user: dict = Depends(get_current_user)):
     _enforce_ai_quota(user)
     entry = _PDF_STORE.get(body.pdf_id)
     if not entry:
@@ -462,37 +462,48 @@ def api_pdf_generate(body: PdfGenerateIn, user: dict = Depends(get_current_user)
     vision_pages = [p for p in active if p.page_type in ("diagram", "formula", "scan")]
     BATCH_IMG_SIZE = 3
     for i in range(0, len(vision_pages), BATCH_IMG_SIZE):
+        if await request.is_disconnected():
+            return {"cards": generated, "errors": errors}
+
         batch = vision_pages[i : i + BATCH_IMG_SIZE]
         batch_items: list[tuple[int, str, bytes]] = []
-        rel_img_by_page: dict[int, str] = {}
+        png_by_page: dict[int, bytes] = {}
 
         for p in batch:
             png = render_page_png(pdf_bytes, p.number, dpi=140)
             batch_items.append((p.number, p.page_type, png))
             if p.page_type == "diagram":
-                img_file = IMAGES_DIR / f"{body.pdf_id}_p{p.number}.png"
-                img_file.write_bytes(png)
-                rel_img_by_page[p.number] = f"data/images/{body.pdf_id}_p{p.number}.png"
+                png_by_page[p.number] = png
 
         try:
             cards = generate_cards_from_images_batch(
                 batch_items, max_cards_per_page=body.max_cards_img, language=body.language
-                )
+            )
         except LLMError as err:
             lbl = ", ".join(str(p.number) for p in batch)
             errors.append(f"Trang {lbl}: {err}")
             continue
 
+        saved_paths: dict[int, str] = {}
         for c in cards:
-            # Bắt số trang từ "(tr. N)" ở cuối đáp án để gắn đúng ảnh sơ đồ
             m = re.search(r"\(tr\.\s*(\d+)\)", c["back"])
             p_num = int(m.group(1)) if m else batch[0].number
+
+            img_url = ""
+            if c.get("needs_image") and p_num in png_by_page:
+                if p_num not in saved_paths:
+                    img_file = IMAGES_DIR / f"{body.pdf_id}_p{p_num}.png"
+                    img_file.write_bytes(png_by_page[p_num])
+                    # Đảm bảo URL khớp với app.mount(...) trong server.py
+                    saved_paths[p_num] = f"/data/images/{body.pdf_id}_p{p_num}.png"
+                img_url = saved_paths[p_num]
+
             generated.append(
                 {
                     "source": f"Trang {p_num}",
                     "front": c["front"],
                     "back": c["back"],
-                    "image_path": rel_img_by_page.get(p_num, ""),
+                    "image_path": img_url,
                 }
             )
 

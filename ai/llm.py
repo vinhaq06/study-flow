@@ -103,7 +103,13 @@ def parse_cards(raw: str) -> list[dict]:
         front, back = _text(item.get("front")), _text(item.get("back"))
         if front and back and front.lower() not in seen:
             seen.add(front.lower())
-            cards.append({"front": front, "back": back})
+            cards.append(
+                {
+                    "front": front,
+                    "back": back,
+                    "needs_image": bool(item.get("needs_image", False)),
+                }
+            )
     return cards
 
 
@@ -281,6 +287,7 @@ def generate_cards_from_images_batch(
         f"Bạn nhận được {len(items)} trang slide: {', '.join(meta_desc)}.\n"
         f"- Với trang formula: chép chính xác công thức bằng LaTeX ($...$ hoặc $$...$$), giải thích biến & điều kiện.\n"
         f"- Với trang diagram/scan: đọc chữ/sơ đồ và hỏi về cấu trúc, luồng hoạt động, ý nghĩa.\n"
+        f"- Chỉ đặt \"needs_image\": true cho thẻ thực sự cần nhìn hình vẽ/sơ đồ trực quan trên slide để hiểu đáp án; đặt false nếu thẻ chỉ hỏi định nghĩa chữ hoặc công thức.\n"
         f"- Tạo tối đa {max_cards_per_page} flashcard cho MỖI trang. Cuối mỗi đáp án BẮT BUỘC ghi đúng số trang dạng (tr. N)."
     )
     contents.append(types.Part(text=prompt))
