@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from ai.chat import MAX_CONTEXT_CHARS, MAX_HISTORY, chat
 from ai.llm import DEFAULT_MODEL, LLMError, generate_cards, generate_cards_from_image, generate_cards_from_images_batch
 from ai.page_classifier import PAGE_TYPE_LABELS, analyze_pdf, render_page_png
+from ai.rag import retrieve_tutor_context
 from core.backup import export_cards_csv, import_cards_csv
 from core.countdown import status_color, time_left
 from core.db import (
@@ -529,6 +530,7 @@ async def api_pdf_generate(body: PdfGenerateIn, request: Request, user: dict = D
 def api_tutor_chat(body: TutorChatIn, user: dict = Depends(get_current_user)):
     _enforce_ai_quota(user)
     context = ""
+    retrieved_pages: list[int] = []
     if body.pdf_id:
         entry = _PDF_STORE.get(body.pdf_id)
         if not entry:
@@ -536,18 +538,17 @@ def api_tutor_chat(body: TutorChatIn, user: dict = Depends(get_current_user)):
                 404,
                 "Phiên tài liệu PDF đã hết hạn (do server vừa khởi động lại). Vui lòng đính kèm lại file PDF.",
             )
-        pages = entry["pages"]
-        lo = max(1, body.page_start or 1)
-        hi = min(len(pages), body.page_end or len(pages))
-        chunks = []
-        for p in pages:
-            if lo <= p.number <= hi:
-                body_txt = (
-                    p.text.strip()
-                    or f"(Trang {p.number} là hình ảnh/sơ đồ/scan chưa có văn bản trích xuất sẵn)"
-                )
-                chunks.append(f"[Trang {p.number}]\n{body_txt}")
-        context = "\n\n".join(chunks)
+        latest_query = next(
+            (m.content for m in reversed(body.messages) if m.role == "user" and m.content.strip()),
+            "",
+        )
+        context, retrieved_pages = retrieve_tutor_context(
+            pdf_id=body.pdf_id,
+            pages=entry["pages"],
+            query=latest_query,
+            page_start=body.page_start,
+            page_end=body.page_end,
+        )
 
     try:
         reply = chat([m.model_dump() for m in body.messages], context=context or None)
@@ -556,6 +557,7 @@ def api_tutor_chat(body: TutorChatIn, user: dict = Depends(get_current_user)):
 
     return {
         "reply": reply,
+        "retrieved_pages": retrieved_pages,
         "usage": get_usage(),
         "model": os.getenv("GEMINI_MODEL", "").strip() or DEFAULT_MODEL,
         "max_history": MAX_HISTORY,
