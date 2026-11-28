@@ -36,13 +36,15 @@ TOC_HEADER_RE = re.compile(
     re.IGNORECASE,
 )
 LECTURE_LIST_RE = re.compile(r"\b(lecture|chương|chapter|part|phần)\s*[1-9]\b", re.IGNORECASE)
+ROMAN_SECTION_RE = re.compile(r"^(I|II|III|IV|V|VI)\.\s+", re.MULTILINE)
 
 VISUAL_CUE_RE = re.compile(
-    r"\b(example|ví dụ|figure|fig\.|diagram|sơ đồ|hình|minh họa|graph|tree|cây|đồ thị)\b",
+    r"\b(example|ví dụ|figure|fig\.|diagram|sơ đồ|hình|minh họa|graph|tree|cây|đồ thị|lưu đồ|biểu đồ|mạch)\b",
     re.IGNORECASE,
 )
 
-MATH_CHARS_RE = re.compile(r"[∑∫√≈≠≤≥∞∂∇∆∈∉⊂⊃∪∩∀∃±×÷→←↔⇒⇔αβγδεθλμπσωΦΨΩ^_]")
+# Tách riêng ký hiệu toán học thực thụ khỏi mũi tên trang trí (→, =>)
+STRICT_MATH_RE = re.compile(r"[∑∫√≈≠≤≥∞∂∇∆∈∉⊂⊃∪∩∀∃±×÷αβγδεθλμπσωΦΨΩ^_]")
 BROKEN_FONT_RE = re.compile(r"\ufffd|\(cid:\d+\)")
 EQUATION_RE = re.compile(r"(?<![a-zA-Z])[a-zA-Z]\s*=\s*[^=\s]")
 
@@ -70,20 +72,26 @@ def _is_skip_slide(number: int, text: str, num_images: int, num_drawings: int) -
     if not clean and num_images == 0 and num_drawings == 0:
         return True
 
-    # Quét 6 dòng đầu để tránh bị text sidebar đẩy chữ "Contents" xuống dưới
+    # Trang chỉ có ảnh minh họa/tranh ảnh hoàn toàn không có chữ -> bỏ qua thay vì OCR
+    if len(clean) == 0 and num_images >= 2:
+        return True
+
+    # Quét 6 dòng đầu để bắt trang Mục lục / Outline
     top_lines = [ln.strip() for ln in clean.splitlines()[:6] if ln.strip()]
     if len(clean) < 1200 and any(TOC_HEADER_RE.match(ln) for ln in top_lines):
         return True
 
-    # Slide liệt kê từ 3 Lecture/Chương trở lên chắc chắn là trang đề cương môn học
+    # Slide liệt kê từ 3 Lecture/Chương trở lên
     if len(clean) < 1200 and len(LECTURE_LIST_RE.findall(clean)) >= 3:
         return True
 
     if len(clean) < 250 and any(kw in lower for kw in SKIP_KEYWORDS):
         return True
 
-    if number == 1 and len(clean) < 120 and not MATH_CHARS_RE.search(clean):
-        return True
+    # Trang bìa chương (trang 1 ngắn, chủ yếu tiêu đề chương & các mục I., II.)
+    if number == 1 and len(clean) < 250 and not STRICT_MATH_RE.search(clean):
+        if len(clean) < 120 or len(ROMAN_SECTION_RE.findall(clean)) >= 2:
+            return True
 
     return False
 
@@ -91,18 +99,28 @@ def _is_skip_slide(number: int, text: str, num_images: int, num_drawings: int) -
 def _has_heavy_formula(raw_text: str, clean_text: str) -> bool:
     if len(BROKEN_FONT_RE.findall(raw_text)) >= 2:
         return True
-    math_hits = len(MATH_CHARS_RE.findall(clean_text))
+    math_hits = len(STRICT_MATH_RE.findall(clean_text))
     eq_hits = len(EQUATION_RE.findall(clean_text))
-    return math_hits >= 3 or (math_hits + eq_hits >= 4 and len(clean_text) < 450)
+    return math_hits >= 3 or (math_hits >= 1 and math_hits + eq_hits >= 4 and len(clean_text) < 450)
 
 
 def _has_embedded_diagram(clean_text: str, num_images: int, num_drawings: int) -> bool:
-    """Nhận diện trang vừa có chữ giải thích vừa có sơ đồ/cây/đồ thị đi kèm."""
-    if num_images >= 1:
+    """Nhận diện trang có sơ đồ thực sự, tránh nhầm khung SmartArt/viền hộp của slide chữ."""
+    char_count = len(clean_text.strip())
+    has_cue = bool(VISUAL_CUE_RE.search(clean_text))
+
+    if num_images >= 2:
         return True
-    if num_drawings >= 8:
+    if num_images == 1 and (char_count < 240 or has_cue):
         return True
-    if num_drawings >= 4 and VISUAL_CUE_RE.search(clean_text):
+
+    # Nếu slide đã rất nhiều chữ (>= 220 ký tự) và không nhắc tới hình/sơ đồ -> vector chỉ là khung SmartArt
+    if char_count >= 220 and not has_cue:
+        return num_drawings >= 45
+
+    if num_drawings >= 12:
+        return True
+    if num_drawings >= 5 and has_cue:
         return True
     return False
 
@@ -123,11 +141,10 @@ def classify_page(
     if _has_heavy_formula(raw_text, clean_text):
         return "formula"
 
-    # Ít chữ nhưng có ảnh nhúng và không có nét vẽ vector -> trang scan
-    if char_count < 30 and num_images >= 1 and num_drawings == 0:
+    # Ít chữ nhưng có đúng 1 ảnh lớn và không có nét vẽ vector -> trang scan tài liệu
+    if char_count < 30 and num_images == 1 and num_drawings == 0:
         return "scan"
 
-    # Bắt sơ đồ/biểu đồ kể cả khi slide có kèm chữ định nghĩa (>= 100 ký tự)
     if _has_embedded_diagram(clean_text, num_images, num_drawings):
         return "diagram"
 
@@ -152,14 +169,20 @@ def _find_repeated_image_xrefs(doc: pymupdf.Document) -> set[int]:
 
 
 def _count_meaningful_images(page: pymupdf.Page, ignored_xrefs: set[int]) -> int:
-    """Đếm ảnh nội dung thực sự trên trang, bỏ qua logo lặp lại và icon nhỏ (< 80x80 px)."""
+    """Đếm ảnh nội dung thực sự trên trang, bỏ qua logo lặp lại, icon nhỏ (< 110px) và ảnh nền tràn trang."""
+    page_area = max(1.0, page.rect.width * page.rect.height)
     count = 0
     for img in page.get_images(full=True):
         xref, width, height = img[0], img[2], img[3]
-        if xref in ignored_xrefs:
+        if xref in ignored_xrefs or width < 110 or height < 110:
             continue
-        if width >= 80 and height >= 80:
-            count += 1
+        # Bỏ qua ảnh nền phủ kín > 88% diện tích slide
+        rects = page.get_image_rects(xref)
+        if rects:
+            img_area = sum(r.width * r.height for r in rects)
+            if img_area / page_area > 0.88:
+                continue
+        count += 1
     return count
 
 

@@ -40,6 +40,29 @@ Students often spend hours passively re-reading lecture slides and manually form
 
 ---
 
+## 📊 Performance & Token Optimization Benchmark
+
+Evaluated end-to-end on a 13-page university lecture deck (*Introduction to Philosophy*, containing mixed SmartArt text frames, cover/TOC slides, and full-page illustrations) comparing a **Naive Per-Page Vision Baseline** against the **StudyFlow Hybrid Pipeline** using `scripts/benchmark.py --live`:
+
+| Benchmark Metric | Naive Per-Page Vision | StudyFlow Pipeline | Improvement |
+| :--- | :---: | :---: | :---: |
+| **Local Triage & Noise Filtering** | None (processes 100% of pages) | Filtered 2/13 pages in `255ms` | **-15.4%** redundant pages |
+| **LLM API Requests (RPM)** | `13` requests | `4` batched requests | **-69.2%** API calls |
+| **Input Tokens Consumed (Live)** | `~23,166` tokens | `9,312` tokens | **-59.8%** input tokens |
+| **End-to-End Processing Latency** | `~93.5s` | `33.9s` | **-63.8%** latency |
+
+### Reproduce the Benchmark
+
+```bash
+# 1. Fast local structure & token estimation (0 API quota used)
+python scripts/benchmark.py "path/to/your/slides.pdf"
+
+# 2. Live Gemini API benchmark (measures real usage_metadata tokens & wall-clock latency)
+python scripts/benchmark.py "path/to/your/slides.pdf" --live
+```
+
+---
+
 ## 🛠️ Tech Stack
 
 | Layer | Technologies |
@@ -96,4 +119,3 @@ npm run dev
 ```
 
 Open `http://localhost:5173` in your browser. *(Note: If `DATABASE_URL` is omitted locally, StudyFlow automatically initializes a local SQLite database at `data/study.db`.)*
-````[cite: 10]
