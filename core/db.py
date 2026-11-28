@@ -366,6 +366,22 @@ def delete_deck(deck_id: int, user_id: int = 1) -> None:
     with closing(get_connection()) as conn, conn:
         conn.execute("DELETE FROM decks WHERE id = ? AND user_id = ?", (deck_id, user_id))
 
+def update_deck(deck_id: int, name: str, exam_id: int | None = None, user_id: int = 1) -> None:
+    name = name.strip()
+    if not name:
+        raise ValueError("Tên bộ thẻ không được để trống.")
+    with closing(get_connection()) as conn, conn:
+        if exam_id is not None:
+            conn.execute(
+                "UPDATE decks SET name = ?, exam_id = ? WHERE id = ? AND user_id = ?",
+                (name, exam_id, deck_id, user_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE decks SET name = ? WHERE id = ? AND user_id = ?",
+                (name, deck_id, user_id),
+            )
+
 
 # ---------------------------------------------------------------- Cards
 def _row_to_card(r: Any) -> Card:

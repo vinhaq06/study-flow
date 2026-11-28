@@ -5,6 +5,7 @@ import {
   BarChart3,
   BookOpen,
   CalendarClock,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -1308,6 +1309,34 @@ function DeckWorkspaceView({
   const [front, setFront] = useState("");
   const [back, setBack] = useState("");
 
+  const [renaming, setRenaming] = useState(false);
+  const [deckNameInput, setDeckNameInput] = useState(deck.name);
+
+  useEffect(() => {
+    setDeckNameInput(deck.name);
+    setRenaming(false);
+  }, [deck.id, deck.name]);
+
+  const handleRenameDeck = async () => {
+    const trimmed = deckNameInput.trim();
+    if (!trimmed || trimmed === deck.name) {
+      setDeckNameInput(deck.name);
+      setRenaming(false);
+      return;
+    }
+    try {
+      await jsonPut(`/api/decks/${deck.id}`, {
+        name: trimmed,
+        exam_id: deck.exam_id,
+      });
+      setRenaming(false);
+      await onRefresh();
+      notify("Đã đổi tên bộ thẻ.");
+    } catch (err: any) {
+      notify(err.message || "Không thể đổi tên bộ thẻ.");
+    }
+  };
+
   useEffect(() => {
     if (reopenPdfTrigger > 0 && pdfJob && pdfJob.deckId === deck.id) {
       setPdfOpen(true);
@@ -1345,7 +1374,65 @@ function DeckWorkspaceView({
             <ArrowLeft className="h-4 w-4" /> Tất cả bộ thẻ
           </Button>
           <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-2xl font-bold tracking-tight">{deck.name}</h1>
+            {renaming ? (
+              <div className="flex items-center gap-1.5">
+                <Input
+                  autoFocus
+                  className="h-9 text-lg font-bold w-64 sm:w-80"
+                  value={deckNameInput}
+                  onChange={(e) => setDeckNameInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleRenameDeck();
+                    } else if (e.key === "Escape") {
+                      setDeckNameInput(deck.name);
+                      setRenaming(false);
+                    }
+                  }}
+                />
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="default"
+                  className="h-8 w-8 shrink-0"
+                  title="Lưu tên mới"
+                  onClick={handleRenameDeck}
+                >
+                  <Check className="h-4 w-4" />
+                </Button>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  className="h-8 w-8 shrink-0"
+                  title="Hủy"
+                  onClick={() => {
+                    setDeckNameInput(deck.name);
+                    setRenaming(false);
+                  }}
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5">
+                <h1 className="text-2xl font-bold tracking-tight">{deck.name}</h1>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                  title="Đổi tên bộ thẻ"
+                  onClick={() => {
+                    setDeckNameInput(deck.name);
+                    setRenaming(true);
+                  }}
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            )}
             {deck.exam_name && <Badge variant="secondary">{deck.exam_name}</Badge>}
             <span className="text-sm text-muted-foreground">({cards.length} thẻ)</span>
           </div>

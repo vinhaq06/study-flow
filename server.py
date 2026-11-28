@@ -43,6 +43,7 @@ from core.db import (
     list_exams,
     save_review,
     update_card,
+    update_deck,
 )
 from core.quotes import quote_of_the_day
 from core.sm2 import Rating, review
@@ -303,6 +304,19 @@ def api_add_deck(body: DeckIn, user: dict = Depends(get_current_user)):
 @app.delete("/api/decks/{deck_id}")
 def api_delete_deck(deck_id: int, user: dict = Depends(get_current_user)):
     delete_deck(deck_id, user_id=user["id"])
+    return {"ok": True}
+
+class DeckUpdateIn(BaseModel):
+    name: str
+    exam_id: int | None = None
+
+
+@app.put("/api/decks/{deck_id}")
+def api_update_deck(deck_id: int, body: DeckUpdateIn, user: dict = Depends(get_current_user)):
+    try:
+        update_deck(deck_id, body.name, body.exam_id, user_id=user["id"])
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
     return {"ok": True}
 
 
