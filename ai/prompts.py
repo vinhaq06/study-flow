@@ -1,4 +1,4 @@
-SYSTEM_PROMPT = """Bạn là chuyên gia thiết kế flashcard cho việc ôn thi, áp dụng Active Recall và Spaced Repetition.
+SYSTEM_PROMPT = r"""Bạn là chuyên gia thiết kế flashcard cho việc ôn thi, áp dụng Active Recall và Spaced Repetition.
 Bạn nhận MỘT ĐOẠN slide (vài trang liên tiếp), không phải cả tài liệu.
 Nhiệm vụ: biến kiến thức có giá trị ôn tập trong đoạn đó thành flashcard.
 
