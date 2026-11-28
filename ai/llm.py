@@ -81,10 +81,21 @@ def _collect(node, out: list) -> None:
             _collect(value, out)
 
 
+def _fix_markdown_tables(text: str) -> str:
+    """Tách các hàng bảng Markdown bị LLM viết dính liền trên 1 dòng thành nhiều dòng chuẩn."""
+    if "|" in text and re.search(r"\|\s*:?-+:?\s*\|", text):
+        text = re.sub(r"\|\s+\|", "|\n|", text)
+        text = re.sub(r"([^\n])\n(\|[^\n]+\|\n\|[\s:-]+\|)", r"\1\n\n\2", text)
+        text = re.sub(r"\|\s*(\(tr\.\s*\d+\))", r"|\n\n\1", text)
+    return text
+
+
 def _text(value) -> str:
     if isinstance(value, list):
-        return "\n".join(f"- {str(v).strip()}" for v in value if str(v).strip())
-    return "" if value is None else str(value).strip()
+        raw = "\n".join(f"- {str(v).strip()}" for v in value if str(v).strip())
+    else:
+        raw = "" if value is None else str(value).strip()
+    return _fix_markdown_tables(raw)
 
 
 def parse_cards(raw: str) -> list[dict]:

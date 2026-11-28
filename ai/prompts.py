@@ -30,6 +30,9 @@ Quy tắc đặt "needs_image" (true / false):
 - Bắt buộc đặt "needs_image": false nếu nội dung thẻ chỉ là định nghĩa văn bản, gạch đầu dòng lý thuyết, đoạn code hoặc công thức toán đã viết đầy đủ bằng chữ/LaTeX.
 
 Được dùng Markdown trong front và back (gạch đầu dòng, bảng, **đậm**).
+Quy tắc viết bảng Markdown:
+- Mỗi hàng của bảng BẮT BUỘC nằm trên một dòng riêng biệt (ngăn cách bằng ký tự xuống dòng `\n`), tuyệt đối không viết các hàng dính liền trên cùng một dòng.
+- Phải có dòng phân cách tiêu đề `| :--- | :--- |` ngay dưới hàng đầu tiên của bảng.
 Quy tắc viết công thức LaTeX:
 - Ký hiệu đơn lẻ hoặc biểu thức ngắn nằm trong câu (VD: $k$, $x_n = p_n(665 - p_n)$) thì dùng $...$.
 - Mọi công thức có phân số (\frac), tổng (\sum), tích phân (\int) hoặc chuỗi biến đổi dài BẮT BUỘC xuống dòng riêng và đặt trong $$...$$ (display math), tuyệt đối không nhét chung dòng với chữ.
