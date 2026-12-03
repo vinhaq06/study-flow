@@ -1,0 +1,35 @@
+{
+  "timestamp_utc": "2026-12-03T15:35:42.529159+00:00",
+  "dataset": {
+    "num_pages": 16,
+    "num_chunks": 16,
+    "total_chars": 6448,
+    "num_queries": 10
+  },
+  "config": {
+    "chunk_size": 750,
+    "chunk_overlap": 120,
+    "rrf_k": 60,
+    "top_k": 3
+  },
+  "results": {
+    "E1_BM25_Only": {
+      "Recall@3": 1.0,
+      "Precision@3": 0.4,
+      "MRR@3": 0.9333,
+      "nDCG@3": 0.95
+    },
+    "E2_Dense_Cosine_Only": {
+      "Recall@3": 1.0,
+      "Precision@3": 0.4,
+      "MRR@3": 0.9333,
+      "nDCG@3": 0.95
+    },
+    "E3_Hybrid_RRF": {
+      "Recall@3": 1.0,
+      "Precision@3": 0.4,
+      "MRR@3": 0.9333,
+      "nDCG@3": 0.95
+    }
+  }
+}
