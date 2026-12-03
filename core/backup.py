@@ -3,6 +3,7 @@ import io
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime
+
 from core.db import get_connection
 
 CSV_COLUMNS = [

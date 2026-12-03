@@ -2,6 +2,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from typing import Literal
+
 import pymupdf
 
 PageType = Literal["text", "diagram", "formula", "scan", "skip"]

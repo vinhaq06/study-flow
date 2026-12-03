@@ -4,7 +4,9 @@ import re
 import threading
 import time
 from pathlib import Path
+
 from dotenv import load_dotenv
+
 from ai.prompts import SYSTEM_PROMPT, build_image_prompt, build_user_prompt, get_language_instruction
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")

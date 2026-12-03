@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, Request
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
@@ -14,7 +14,7 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from pydantic import BaseModel, Field
 
 from ai.chat import MAX_CONTEXT_CHARS, MAX_HISTORY, chat
-from ai.llm import DEFAULT_MODEL, LLMError, generate_cards, generate_cards_from_image, generate_cards_from_images_batch
+from ai.llm import DEFAULT_MODEL, LLMError, generate_cards, generate_cards_from_images_batch
 from ai.page_classifier import PAGE_TYPE_LABELS, analyze_pdf, render_page_png
 from ai.rag import retrieve_tutor_context
 from core.backup import export_cards_csv, import_cards_csv

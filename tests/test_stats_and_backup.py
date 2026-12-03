@@ -1,5 +1,7 @@
 from datetime import date, datetime, timedelta
+
 import pytest
+
 from core import backup, db
 from core.sm2 import Rating, review
 

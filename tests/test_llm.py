@@ -1,4 +1,5 @@
 import pytest
+
 from ai.llm import LLMError, _kind, generate_cards_from_image, parse_cards
 
 

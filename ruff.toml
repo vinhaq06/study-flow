@@ -1,0 +1,13 @@
+line-length = 120
+target-version = "py312"
+
+[lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = [
+    "B008", # FastAPI Depends() và File() trong tham số mặc định của route
+    "B905", # zip() không bắt buộc strict=
+    "E501", # Bỏ qua cảnh báo dòng dài quá 120 ký tự
+]
+
+[lint.per-file-ignores]
+"scripts/*.py" = ["E402"] # Cho phép sys.path.insert() trước khi import

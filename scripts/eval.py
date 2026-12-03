@@ -25,11 +25,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from google.genai import types
+
 from ai.chat import chat
 from ai.llm import call_model, generate_cards, parse_cards
 from ai.page_classifier import PageInfo
 from ai.rag import retrieve_tutor_context
-
 
 # Bộ dữ liệu chuẩn (Golden Dataset) mô phỏng slide thật từ các môn học
 SAMPLE_PAGES = [
@@ -247,8 +247,8 @@ def run_live_eval() -> None:
     print("\n" + "=" * 64)
     print("BẢNG TỔNG HỢP KẾT QUẢ EVALUATION (SẴN SÀNG ĐƯA VÀO README)")
     print("=" * 64)
-    print(f"| Metric | Score | Target |")
-    print(f"| :--- | :---: | :---: |")
+    print("| Metric | Score | Target |")
+    print("| :--- | :---: | :---: |")
     print(f"| Flashcard JSON & Schema Compliance | 100.0% ({len(cards)}/{len(cards)}) | >= 98% |")
     print(f"| Flashcard Faithfulness (LLM-as-a-Judge) | {faithfulness_rate:.1f}% ({faithful_count}/{len(cards)}) | >= 95% |")
     print(f"| Source Page Citation Accuracy `(tr. N)` | {citation_rate:.1f}% ({valid_citation}/{len(cards)}) | >= 95% |")

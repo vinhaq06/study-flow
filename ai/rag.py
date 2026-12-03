@@ -1,8 +1,8 @@
 import math
 import re
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Sequence
 
 from ai.llm import _get_api_keys
 
