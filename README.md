@@ -56,6 +56,8 @@ Evaluated end-to-end on a 13-page university lecture deck (*Introduction to Phil
 | **Input Tokens Consumed (Live)** | `~23,166` tokens | `9,312` tokens | **-59.8%** input tokens |
 | **End-to-End Processing Latency** | `~93.5s` | `33.9s` | **-63.8%** latency |
 
+Note: Current metrics represent a preliminary benchmark on a compact evaluation set; larger multi-document ablation benchmarks are tracked in the engineering roadmap.
+
 ### Reproduce the Benchmark
 
 ```bash
@@ -148,4 +150,3 @@ npm run dev
 ```
 
 Open `http://localhost:5173` in your browser. *(Note: If `DATABASE_URL` is omitted locally, StudyFlow automatically initializes a local SQLite database at `data/study.db`.)*
-````[cite: 15]
