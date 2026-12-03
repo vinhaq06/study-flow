@@ -1,31 +1,27 @@
 
 from ai.chat import build_system_prompt
 from ai.llm import parse_cards
-from ai.page_classifier import PageInfo, classify_page
+from ai.page_classifier import PageInfo
 from ai.rag import retrieve_tutor_context
+from scripts.page_classifier_eval import CLASSES, evaluate_page_classifier
 from scripts.retrieval_ablation import run_ablation
 
 
-def test_page_classifier_ground_truth_accuracy():
-    """AI01: Kiểm tra độ chính xác của bộ phân loại trang không tốn token."""
-    cases = [
-        # (number, raw_text, clean_text, num_images, num_drawings, expected_type)
-        (1, "CHƯƠNG 1: GIẢI TÍCH\nI. Giới hạn\nII. Đạo hàm", "CHƯƠNG 1: GIẢI TÍCH\nI. Giới hạn\nII. Đạo hàm", 0, 0, "skip"),
-        (2, "Mục lục\n1. Khái niệm\n2. Ứng dụng", "Mục lục\n1. Khái niệm\n2. Ứng dụng", 0, 0, "skip"),
-        (3, "Định lý Cauchy: ∀ε > 0, ∃δ > 0 sao cho ∑ a_n hội tụ và ∫ f(x)dx < ∞", "Định lý Cauchy: ∀ε > 0, ∃δ > 0 sao cho ∑ a_n hội tụ và ∫ f(x)dx < ∞", 0, 0, "formula"),
-        (4, "Hình 2.1: Sơ đồ kiến trúc mạng Transformer", "Hình 2.1: Sơ đồ kiến trúc mạng Transformer", 1, 15, "diagram"),
-        (5, "", "", 1, 0, "scan"),
-        (6, "Thuật toán quy hoạch động giải bài toán tối ưu bằng cách chia thành các bài toán con gối nhau và lưu kết quả vào bảng nhớ để tránh tính lại nhiều lần.", "Thuật toán quy hoạch động giải bài toán tối ưu bằng cách chia thành các bài toán con gối nhau và lưu kết quả vào bảng nhớ để tránh tính lại nhiều lần.", 0, 2, "text"),
-    ]
+def test_page_classifier_per_class_metrics_and_confusion_matrix():
+    """AI01: Đánh giá Precision, Recall, F1 theo từng class và Confusion Matrix trên tập ground truth."""
+    report = evaluate_page_classifier()
+    assert report["total_samples"] >= 25
+    assert report["macro_f1"] >= 0.95
 
-    correct = 0
-    for num, raw, clean, n_img, n_draw, expected in cases:
-        pred = classify_page(num, raw, clean, n_img, n_draw)
-        if pred == expected:
-            correct += 1
+    for cls in CLASSES:
+        metrics = report["per_class_metrics"][cls]
+        assert metrics["precision"] >= 0.80
+        assert metrics["recall"] >= 0.80
+        assert metrics["f1"] >= 0.85
 
-    accuracy = correct / len(cases)
-    assert accuracy == 1.0
+    matrix = report["confusion_matrix"]
+    total_in_matrix = sum(sum(row.values()) for row in matrix.values())
+    assert total_in_matrix == report["total_samples"]
 
 
 def test_flashcard_extraction_validation_and_dedup():

@@ -11,7 +11,7 @@ from ai.prompts import SYSTEM_PROMPT, build_image_prompt, build_user_prompt, get
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
-DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = "gemini-4-hydrogen"
 FALLBACK_MODEL = "gemini-3.5-flash-lite"
 MAX_INPUT_CHARS = 16000
 RETRY_DELAYS = (2, 5)  # giây chờ khi model quá tải (503)
