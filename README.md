@@ -35,7 +35,8 @@ Students often spend hours passively re-reading lecture slides and manually form
   * **Markdown Text Chunking:** Extracts clean Markdown from text-heavy slides (stripping repeated headers/footers) and groups adjacent pages into token-efficient batches.
   * **Selective Multimodal Vision Batching:** Only renders pages containing diagrams, complex formulas, or scans into PNGs, batching multiple visual pages (up to 3 per request) to cut API round-trips, latency, and token overhead while preserving snapshots for visual cards.
 * **Hybrid RAG Retrieval Engine (`ai/rag.py`):** To support long lecture decks (100+ pages) without context truncation or inflated token costs, the AI Tutor splits slide text into page-aware overlapping chunks (`750` chars, `120`-char overlap) and combines **BM25** lexical scoring with **Dense Cosine Similarity** (`text-embedding-004` / `gemini-embedding-001`, with automatic TF-IDF n-gram fallback) via **Reciprocal Rank Fusion (RRF)**:
-  $\text{RRF}(d) = \frac{1}{60 + \text{rank}_{\text{BM25}}(d)} + \frac{1}{60 + \text{rank}_{\text{Dense}}(d)}$
+
+  $$\text{RRF}(d) = \frac{1}{60 + \text{rank}_{\text{BM25}}(d)} + \frac{1}{60 + \text{rank}_{\text{Dense}}(d)}$$
 * **Zero-Config Dual-Database Adapter (`core/db.py`):** Engineered a unified SQL execution layer that seamlessly switches between **SQLite** (for zero-setup local development) and **PostgreSQL on Neon** (for persistent cloud production) based on environment variables.
 * **Single-Service Production Deployment:** FastAPI serves both the RESTful API (`/api/*`) and the compiled React Single-Page Application (`frontend/dist`), eliminating CORS overhead and simplifying deployment on **Render**.
 * **Asynchronous Background Extraction:** Long-running PDF AI generation jobs run non-blockingly with live status indicators, allowing users to continue studying while cards are generated.
