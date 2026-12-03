@@ -2,7 +2,7 @@
 
 **StudyFlow** is a full-stack, multi-user web application that transforms static lecture slides (PDFs) into active-recall flashcards powered by the **SM-2 Spaced Repetition algorithm** and a **Hybrid-RAG AI Tutor**.
 
-🔗 **Live Demo:** https://study-tool-fage.onrender.com/
+🔗 **Live Demo:** https://study-tool-fage.onrender.com/  
 *(Tip: Hosted on Render's free tier—the first load may take ~30s to wake up. Register an account in seconds to explore the workspace.)*
 
 ---
@@ -23,12 +23,14 @@ Students often spend hours passively re-reading lecture slides and manually form
 * **Hybrid-RAG AI Tutor:** Context-aware chat assistant inside every deck workspace with direct PDF attachment, page-cited answers (`[Trang N]`), LaTeX math rendering, and one-click *"Save as Flashcard"* functionality.
 * **SM-2 Spaced Repetition Engine:** Calculates optimal review intervals (`Again`, `Hard`, `Good`, `Easy`) with real-time interval previews and full keyboard shortcut support (`Space`, `1–4`).
 * **Exam Countdown & Calendar:** Interactive monthly exam schedule with urgency indicators and direct linking between exams and study decks.
-* **Multi-User Isolation & AI Quota Guardrails:** Secure user authentication (PBKDF2-SHA256 hashing + signed time-limited tokens), strict per-user data isolation, and daily per-user AI rate limiting.
+* **Multi-User Isolation & AI Quota Guardrails:** Secure user authentication (PBKDF2-SHA256 hashing + signed time-limited tokens), strict per-user data isolation, and atomic daily per-user AI rate limiting.
 * **Analytics & Portability:** Tracks daily review streaks, 14-day review activity charts, and supports full CSV / SQLite backup & restore.
 
 ---
 
 ## 🏗️ Architecture & Technical Highlights
+
+> 📐 **Detailed Diagrams:** See [`docs/architecture.md`](docs/architecture.md) for the full Mermaid **System Architecture Diagram**, **End-to-End Data Flow (`PDF → Flashcard → RAG → Review`)**, and architectural trade-offs.
 
 * **Token & Latency Optimization (Hybrid PDF Pipeline):** Instead of sending raw PDFs or rasterizing every slide into high-res images, `ai/page_classifier.py` uses **PyMuPDF** heuristics (character density, vector drawing operators, math fonts) to classify pages locally at **zero token cost**:
   * **Zero-Token Junk Filtering:** Automatically skips title slides, tables of contents, and reference pages before any LLM call.
@@ -56,7 +58,7 @@ Evaluated end-to-end on a 13-page university lecture deck (*Introduction to Phil
 | **Input Tokens Consumed (Live)** | `~23,166` tokens | `9,312` tokens | **-59.8%** input tokens |
 | **End-to-End Processing Latency** | `~93.5s` | `33.9s` | **-63.8%** latency |
 
-Note: Current metrics represent a preliminary benchmark on a compact evaluation set; larger multi-document ablation benchmarks are tracked in the engineering roadmap.
+> *Caveat:* Current metrics represent a preliminary benchmark on a compact 13-page evaluation deck; larger multi-document ablation benchmarks are tracked in the engineering roadmap.
 
 ### Reproduce the Benchmark
 
@@ -94,6 +96,23 @@ python scripts/eval.py --live
 
 ---
 
+## 🛡️ Automated Testing & CI Quality Gates
+
+Every push and pull request runs automated linting (`ruff`) and a **42-test Pytest suite** via GitHub Actions covering:
+
+* **Tenant Isolation & Auth (`tests/test_security_isolation.py`):** Verifies bearer token authentication (`401`) and prevents cross-user access or modification of decks, cards, and exams (`403`/`404`).
+* **Concurrency & Quota Enforcement (`tests/test_quota_concurrency.py`):** Fires concurrent multi-threaded AI requests (`ThreadPoolExecutor`) to verify atomic per-user daily quota enforcement (`429 Too Many Requests`) without race conditions.
+* **Edge Cases & Fault Tolerance (`tests/test_edge_cases.py`):** Validates graceful rejection of non-PDF, 0-byte, and corrupted PDF uploads (`400 Bad Request`), malformed LLM JSON outputs, and upstream API failures.
+* **Core Algorithms & Persistence (`test_sm2.py`, `test_chat.py`, `test_db_cards.py`, `test_stats_and_backup.py`):** Unit and integration tests for SM-2 scheduling intervals, context trimming, CSV round-trip backup, and daily usage rollovers.
+
+```bash
+# Run linter and full test suite locally
+ruff check .
+pytest -v
+```
+
+---
+
 ## 🛠️ Tech Stack
 
 | Layer | Technologies |
@@ -102,13 +121,14 @@ python scripts/eval.py --live
 | **Frontend** | React 18, TypeScript, Vite, Tailwind CSS, shadcn/ui, KaTeX |
 | **AI & Retrieval** | Google Gemini API (`google-genai`), Hybrid BM25 + Embedding RAG (RRF), PyMuPDF (`pymupdf`) |
 | **Database** | PostgreSQL (Neon Serverless), SQLite |
-| **Deployment** | Render (Web Service), GitHub CI/CD |
+| **Quality & Deployment** | GitHub Actions CI, Ruff, Pytest, Render (Web Service) |
 
 ---
 
 ## 💻 Local Development Setup
 
 ### 1. Clone the repository
+
 ```bash
 git clone [https://github.com/vinhaq06/study-tool.git](https://github.com/vinhaq06/study-tool.git)
 cd study-tool
@@ -126,15 +146,14 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Create a `.env` file in the root directory:
+Copy `.env.example` to `.env` and fill in your credentials:
 
-```env
-GEMINI_API_KEYS=your_gemini_api_key_here
-SECRET_KEY=your_local_secret_key
-DAILY_AI_LIMIT=50
+```bash
+cp .env.example .env
 ```
 
 Start the API server:
+
 ```bash
 uvicorn server:app --reload --port 8000
 ```
