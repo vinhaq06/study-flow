@@ -257,7 +257,7 @@ def create_user(username: str, password: str) -> dict:
     if len(clean_user) < 3:
         raise ValueError("Tên đăng nhập phải có ít nhất 3 ký tự.")
     if len(password) < 8:
-        raise ValueError("Mật khẩu phải có ít nhất 4 ký tự.")
+        raise ValueError("Mật khẩu phải có ít nhất 8 ký tự.")
 
     with closing(get_connection()) as conn, conn:
         exists = conn.execute("SELECT id FROM users WHERE username = ?", (clean_user,)).fetchone()
