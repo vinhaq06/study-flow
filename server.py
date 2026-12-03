@@ -1,6 +1,8 @@
-import hashlib
 import os
 import re
+import secrets
+import time
+from collections import defaultdict, deque
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -21,6 +23,7 @@ from core.backup import export_cards_csv, import_cards_csv
 from core.countdown import status_color, time_left
 from core.db import (
     DB_PATH,
+    IS_PG,
     add_card,
     add_deck,
     add_exam,
@@ -53,8 +56,17 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 IMAGES_DIR = PROJECT_ROOT / "data" / "images"
 IMAGES_DIR.mkdir(parents=True, exist_ok=True)
 
-SECRET_KEY = os.getenv("SECRET_KEY", "studyflow-dev-secret-change-on-render")
+_DEV_SECRET_FALLBACK = "studyflow-dev-secret-change-on-render"
+SECRET_KEY = os.getenv("SECRET_KEY", _DEV_SECRET_FALLBACK).strip() or _DEV_SECRET_FALLBACK
+IS_PRODUCTION = bool(os.getenv("RENDER")) or os.getenv("ENV", "").strip().lower() == "production"
+if IS_PRODUCTION and SECRET_KEY == _DEV_SECRET_FALLBACK:
+    raise RuntimeError("SECRET_KEY environment variable must be explicitly configured in production.")
+
 DAILY_AI_LIMIT = int(os.getenv("DAILY_AI_LIMIT", "30"))
+MAX_PDF_BYTES = int(os.getenv("MAX_PDF_BYTES", str(20 * 1024 * 1024)))  # 20 MB
+PDF_TTL_SECONDS = int(os.getenv("PDF_TTL_SECONDS", "3600"))  # 1 giờ
+MAX_PDFS_PER_USER = int(os.getenv("MAX_PDFS_PER_USER", "5"))
+
 _serializer = URLSafeTimedSerializer(SECRET_KEY)
 
 app = FastAPI(title="StudyFlow")
@@ -88,6 +100,11 @@ class ExamIn(BaseModel):
 
 
 class DeckIn(BaseModel):
+    name: str
+    exam_id: int | None = None
+
+
+class DeckUpdateIn(BaseModel):
     name: str
     exam_id: int | None = None
 
@@ -146,8 +163,52 @@ class TutorChatIn(BaseModel):
     page_end: int | None = None
 
 
-# Cache tạm file PDF đã upload trong phiên làm việc của server
+# Cache tạm file PDF đã upload trong phiên làm việc của server (có TTL & owner isolation)
 _PDF_STORE: dict[str, dict] = {}
+_AUTH_ATTEMPTS: dict[str, deque[float]] = defaultdict(deque)
+
+
+def _cleanup_pdf_store(user_id: int | None = None) -> None:
+    """Dọn dẹp các phiên PDF quá hạn TTL và giới hạn số phiên tối đa mỗi user."""
+    now = time.time()
+    expired = [
+        pid
+        for pid, item in _PDF_STORE.items()
+        if now - item.get("created_at", 0.0) > PDF_TTL_SECONDS
+    ]
+    for pid in expired:
+        _PDF_STORE.pop(pid, None)
+
+    if user_id is not None:
+        user_entries = sorted(
+            [(pid, item) for pid, item in _PDF_STORE.items() if item.get("user_id") == user_id],
+            key=lambda kv: kv[1].get("created_at", 0.0),
+        )
+        while len(user_entries) >= MAX_PDFS_PER_USER:
+            oldest_pid, _ = user_entries.pop(0)
+            _PDF_STORE.pop(oldest_pid, None)
+
+
+def _get_owned_pdf(pdf_id: str, user_id: int, expired_msg: str | None = None) -> dict:
+    """Lấy phiên PDF sau khi kiểm tra TTL và quyền sở hữu của user hiện tại."""
+    _cleanup_pdf_store()
+    entry = _PDF_STORE.get(pdf_id)
+    if not entry:
+        raise HTTPException(404, expired_msg or "Phiên PDF đã hết hạn, vui lòng upload lại file.")
+    if entry.get("user_id") != user_id:
+        raise HTTPException(403, "Bạn không có quyền truy cập tài liệu PDF này.")
+    return entry
+
+
+def _check_auth_rate_limit(request: Request, limit: int = 15, window_sec: int = 60) -> None:
+    ip = request.client.host if request.client else "unknown"
+    now = time.time()
+    bucket = _AUTH_ATTEMPTS[ip]
+    while bucket and now - bucket[0] > window_sec:
+        bucket.popleft()
+    if len(bucket) >= limit:
+        raise HTTPException(429, "Quá nhiều yêu cầu đăng nhập/đăng ký. Vui lòng thử lại sau 1 phút.")
+    bucket.append(now)
 
 
 # ---------------- Auth Helpers ----------------
@@ -155,10 +216,7 @@ def _make_token(user: dict) -> str:
     return _serializer.dumps({"id": user["id"], "username": user["username"]})
 
 
-def get_current_user(authorization: str | None = Header(default=None)) -> dict:
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(401, "Vui lòng đăng nhập để tiếp tục.")
-    token = authorization.split(" ", 1)[1].strip()
+def _decode_user_token(token: str) -> dict:
     try:
         data = _serializer.loads(token, max_age=60 * 60 * 24 * 30)  # Hạn 30 ngày
     except (BadSignature, SignatureExpired) as err:
@@ -167,6 +225,13 @@ def get_current_user(authorization: str | None = Header(default=None)) -> dict:
     if not user:
         raise HTTPException(401, "Tài khoản không tồn tại.")
     return user
+
+
+def get_current_user(authorization: str | None = Header(default=None)) -> dict:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401, "Vui lòng đăng nhập để tiếp tục.")
+    token = authorization.split(" ", 1)[1].strip()
+    return _decode_user_token(token)
 
 
 def _enforce_ai_quota(user: dict) -> None:
@@ -193,9 +258,10 @@ def _serialize_card(c) -> dict:
     }
 
 
-# ---------------- Auth Routes (Ý B) ----------------
+# ---------------- Auth Routes ----------------
 @app.post("/api/auth/register")
-def api_register(body: AuthIn):
+def api_register(body: AuthIn, request: Request):
+    _check_auth_rate_limit(request)
     try:
         user = create_user(body.username, body.password)
     except ValueError as err:
@@ -204,7 +270,8 @@ def api_register(body: AuthIn):
 
 
 @app.post("/api/auth/login")
-def api_login(body: AuthIn):
+def api_login(body: AuthIn, request: Request):
+    _check_auth_rate_limit(request)
     user = authenticate_user(body.username, body.password)
     if not user:
         raise HTTPException(401, "Sai tên đăng nhập hoặc mật khẩu.")
@@ -216,7 +283,7 @@ def api_me(user: dict = Depends(get_current_user)):
     return {"user": user}
 
 
-# ---------------- Dashboard & Exams (Ý C) ----------------
+# ---------------- Dashboard & Exams ----------------
 @app.get("/api/dashboard")
 def api_dashboard(user: dict = Depends(get_current_user)):
     uid = user["id"]
@@ -276,7 +343,7 @@ def api_delete_exam(exam_id: int, user: dict = Depends(get_current_user)):
     return {"ok": True}
 
 
-# ---------------- Decks & Cards (Ý C) ----------------
+# ---------------- Decks & Cards ----------------
 @app.get("/api/decks")
 def api_list_decks(user: dict = Depends(get_current_user)):
     return [
@@ -306,10 +373,6 @@ def api_add_deck(body: DeckIn, user: dict = Depends(get_current_user)):
 def api_delete_deck(deck_id: int, user: dict = Depends(get_current_user)):
     delete_deck(deck_id, user_id=user["id"])
     return {"ok": True}
-
-class DeckUpdateIn(BaseModel):
-    name: str
-    exam_id: int | None = None
 
 
 @app.put("/api/decks/{deck_id}")
@@ -378,7 +441,7 @@ def api_due_cards(deck_id: int | None = None, user: dict = Depends(get_current_u
     for c in cards:
         data = _serialize_card(c)
         data["next_intervals"] = {
-            "1": 0,
+            "1": review(c.to_state(), Rating.AGAIN)[0].interval,
             "3": review(c.to_state(), Rating.HARD)[0].interval,
             "4": review(c.to_state(), Rating.GOOD)[0].interval,
             "5": review(c.to_state(), Rating.EASY)[0].interval,
@@ -406,12 +469,27 @@ async def api_analyze_pdf(file: UploadFile = File(...), user: dict = Depends(get
     pdf_bytes = await file.read()
     if not pdf_bytes:
         raise HTTPException(400, "File PDF rỗng, vui lòng chọn file hợp lệ.")
+    if len(pdf_bytes) > MAX_PDF_BYTES:
+        raise HTTPException(
+            413,
+            f"File PDF vượt quá giới hạn dung lượng cho phép ({MAX_PDF_BYTES // (1024 * 1024)} MB).",
+        )
+    if not pdf_bytes.startswith(b"%PDF-"):
+        raise HTTPException(400, "File tải lên không đúng định dạng PDF hợp lệ.")
     try:
         pages = analyze_pdf(pdf_bytes)
     except Exception as err:
         raise HTTPException(400, "Không thể đọc file PDF (file bị hỏng hoặc có mật khẩu).") from err
-    pdf_id = hashlib.md5(pdf_bytes).hexdigest()[:12]
-    _PDF_STORE[pdf_id] = {"bytes": pdf_bytes, "pages": pages, "filename": file.filename}
+
+    _cleanup_pdf_store(user_id=user["id"])
+    pdf_id = secrets.token_urlsafe(16)
+    _PDF_STORE[pdf_id] = {
+        "user_id": user["id"],
+        "bytes": pdf_bytes,
+        "pages": pages,
+        "filename": file.filename,
+        "created_at": time.time(),
+    }
     return {
         "pdf_id": pdf_id,
         "filename": file.filename,
@@ -421,10 +499,23 @@ async def api_analyze_pdf(file: UploadFile = File(...), user: dict = Depends(get
 
 
 @app.get("/api/pdf/{pdf_id}/page/{page_num}/image")
-def api_pdf_page_image(pdf_id: str, page_num: int):
-    entry = _PDF_STORE.get(pdf_id)
-    if not entry:
-        raise HTTPException(404, "Phiên PDF đã hết hạn, vui lòng upload lại file.")
+def api_pdf_page_image(
+    pdf_id: str,
+    page_num: int,
+    authorization: str | None = Header(default=None),
+    token: str | None = None,
+):
+    raw_token: str | None = None
+    if authorization and authorization.startswith("Bearer "):
+        raw_token = authorization.split(" ", 1)[1].strip()
+    elif token:
+        raw_token = token.strip()
+
+    if not raw_token:
+        raise HTTPException(401, "Vui lòng đăng nhập để xem trang tài liệu.")
+
+    user = _decode_user_token(raw_token)
+    entry = _get_owned_pdf(pdf_id, user["id"])
     try:
         png = render_page_png(entry["bytes"], page_num, dpi=140)
     except ValueError as err:
@@ -434,10 +525,8 @@ def api_pdf_page_image(pdf_id: str, page_num: int):
 
 @app.post("/api/pdf/generate")
 async def api_pdf_generate(body: PdfGenerateIn, request: Request, user: dict = Depends(get_current_user)):
+    entry = _get_owned_pdf(body.pdf_id, user["id"])
     _enforce_ai_quota(user)
-    entry = _PDF_STORE.get(body.pdf_id)
-    if not entry:
-        raise HTTPException(404, "Phiên PDF đã hết hạn, vui lòng upload lại file.")
 
     pdf_bytes: bytes = entry["bytes"]
     pages_by_num = {p.number: p for p in entry["pages"]}
@@ -514,7 +603,6 @@ async def api_pdf_generate(body: PdfGenerateIn, request: Request, user: dict = D
                 if p_num not in saved_paths:
                     img_file = IMAGES_DIR / f"{body.pdf_id}_p{p_num}.png"
                     img_file.write_bytes(png_by_page[p_num])
-                    # Đảm bảo URL khớp với app.mount(...) trong server.py
                     saved_paths[p_num] = f"/data/images/{body.pdf_id}_p{p_num}.png"
                 img_url = saved_paths[p_num]
 
@@ -533,16 +621,15 @@ async def api_pdf_generate(body: PdfGenerateIn, request: Request, user: dict = D
 # ---------------- AI Tutor ----------------
 @app.post("/api/tutor/chat")
 def api_tutor_chat(body: TutorChatIn, user: dict = Depends(get_current_user)):
-    _enforce_ai_quota(user)
     context = ""
     retrieved_pages: list[int] = []
     if body.pdf_id:
-        entry = _PDF_STORE.get(body.pdf_id)
-        if not entry:
-            raise HTTPException(
-                404,
-                "Phiên tài liệu PDF đã hết hạn (do server vừa khởi động lại). Vui lòng đính kèm lại file PDF.",
-            )
+        entry = _get_owned_pdf(
+            body.pdf_id,
+            user["id"],
+            expired_msg="Phiên tài liệu PDF đã hết hạn (do server vừa khởi động lại). Vui lòng đính kèm lại file PDF.",
+        )
+        _enforce_ai_quota(user)
         latest_query = next(
             (m.content for m in reversed(body.messages) if m.role == "user" and m.content.strip()),
             "",
@@ -554,6 +641,8 @@ def api_tutor_chat(body: TutorChatIn, user: dict = Depends(get_current_user)):
             page_start=body.page_start,
             page_end=body.page_end,
         )
+    else:
+        _enforce_ai_quota(user)
 
     try:
         reply = chat([m.model_dump() for m in body.messages], context=context or None)
@@ -595,7 +684,7 @@ def api_stats(user: dict = Depends(get_current_user)):
 
 @app.get("/api/backup/export")
 def api_backup_export(user: dict = Depends(get_current_user)):
-    csv_text = export_cards_csv()
+    csv_text = export_cards_csv(user_id=user["id"])
     return Response(
         content=csv_text.encode("utf-8"),
         media_type="text/csv",
@@ -605,6 +694,8 @@ def api_backup_export(user: dict = Depends(get_current_user)):
 
 @app.get("/api/backup/sqlite")
 def api_backup_sqlite(user: dict = Depends(get_current_user)):
+    if IS_PG or user["id"] != 1:
+        raise HTTPException(403, "Không có quyền tải file cơ sở dữ liệu hệ thống.")
     if not DB_PATH.exists():
         raise HTTPException(404, "Chưa có file database.")
     return Response(
@@ -618,10 +709,11 @@ def api_backup_sqlite(user: dict = Depends(get_current_user)):
 async def api_backup_import(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
     raw = await file.read()
     try:
-        res = import_cards_csv(raw.decode("utf-8-sig"))
+        res = import_cards_csv(raw.decode("utf-8-sig"), user_id=user["id"])
     except (UnicodeDecodeError, ValueError) as err:
         raise HTTPException(400, f"Lỗi đọc file CSV: {err}") from err
     return asdict(res)
+
 
 # ---------------- Serve Frontend (Production / Render) ----------------
 DIST_DIR = PROJECT_ROOT / "frontend" / "dist"

@@ -37,7 +37,7 @@ flowchart TB
         direction LR
         DB[("SQLite / PostgreSQL<br/>Users · Exams · Decks<br/>Cards · Reviews · Quotas")]
         IMG_DIR[("Static Image Storage<br/>/data/images/*.png")]
-        PDF_MEM[("In-Memory PDF Store<br/>_PDF_STORE (Session)")]
+        PDF_MEM[("In-Memory PDF Store<br/>_PDF_STORE (Per-User · 1h TTL)")]
     end
 
     GEMINI(["Google Gemini API<br/>Text & Vision Models"])
@@ -140,11 +140,71 @@ sequenceDiagram
 
 ---
 
-## 3. Core Component Responsibilities
+## 3. Database Entity-Relationship Diagram (ERD)
+
+StudyFlow enforces multi-tenant data isolation at the relational schema level (`users` → `exams` / `decks` → `cards` → `review_logs`), supported identically across SQLite (local/single-node) and PostgreSQL (production) via `core/db.py`:
+
+```mermaid
+erDiagram
+    USERS ||--o{ EXAMS : owns
+    USERS ||--o{ DECKS : owns
+    USERS ||--o{ REVIEW_LOGS : logs
+    USERS ||--o{ USER_AI_USAGE : tracks
+    EXAMS ||--o{ DECKS : groups
+    DECKS ||--o{ CARDS : contains
+    CARDS ||--o{ REVIEW_LOGS : records
+
+    USERS {
+        int id PK
+        string username UK
+        string password_hash
+        datetime created_at
+    }
+    EXAMS {
+        int id PK
+        int user_id FK
+        string name
+        string exam_datetime
+    }
+    DECKS {
+        int id PK
+        int user_id FK
+        string name
+        int exam_id FK
+    }
+    CARDS {
+        int id PK
+        int deck_id FK
+        text front
+        text back
+        string image_path
+        string next_review
+        int interval
+        float ease
+        int repetitions
+    }
+    REVIEW_LOGS {
+        int id PK
+        int user_id FK
+        int card_id FK
+        int deck_id FK
+        int rating
+        string reviewed_on
+    }
+    USER_AI_USAGE {
+        int user_id PK,FK
+        string day PK
+        int count
+    }
+```
+
+---
+
+## 4. Core Component Responsibilities
 
 | Module | Responsibility |
 | :--- | :--- |
-| `server.py` | FastAPI entry point, bearer token verification, per-user ownership checks, quota enforcement, and static SPA/image serving. |
+| `server.py` | FastAPI entry point, bearer token verification, per-user & PDF ownership checks, TTL session cleanup, atomic quota enforcement, and static SPA/image serving. |
 | `ai/page_classifier.py` | Local heuristic triage using PyMuPDF (character count, vector drawing ops, math Unicode/font detection) to skip junk slides and route pages. |
 | `ai/llm.py` | Gemini API wrapper supporting multi-key round-robin rotation, RPM rate pacing, automatic fallback model switching, and recursive JSON card parsing. |
 | `ai/rag.py` | Page-aware text chunking (`750` chars, `120` overlap), BM25 + Dense embedding scoring (with TF-IDF n-gram fallback), and Reciprocal Rank Fusion (RRF). |
@@ -153,7 +213,7 @@ sequenceDiagram
 
 ---
 
-## 4. Key Architectural Trade-offs
+## 5. Key Architectural Trade-offs
 
 * **Heuristic Triage over VLM-for-All:** Running a local PyMuPDF classifier (`~255ms`) before calling Gemini sacrifices ~1% edge-case recall on hybrid layouts in exchange for cutting input tokens by **~59.8%** and API calls by **~69.2%**.
 * **SQLite/PostgreSQL Dual Adapter without Heavy ORM:** Keeping raw parameterized SQL in `core/db.py` eliminates ORM overhead and enables zero-config local execution (`data/study.db`) while remaining compatible with Neon PostgreSQL in production.

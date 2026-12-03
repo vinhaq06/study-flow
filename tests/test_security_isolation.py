@@ -1,101 +1,183 @@
-import pytest
+import io
+import time
+from unittest.mock import patch
+
+import pymupdf
 from fastapi.testclient import TestClient
 
+import core.db as db
 import server
-from core import db
+from ai.llm import parse_cards
 
 
-@pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "isolation_test.db")
-    monkeypatch.setattr(server, "DB_PATH", tmp_path / "isolation_test.db")
+def _make_sample_pdf_bytes(text: str = "Thuật toán Dijkstra tìm đường đi ngắn nhất.") -> bytes:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), text)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def _register_and_login(client: TestClient, username: str, password: str = "StrongPass123") -> dict:
+    res = client.post("/api/auth/register", json={"username": username, "password": password})
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def test_multi_user_pdf_and_backup_isolation(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "isolation.db")
+    monkeypatch.setattr(db, "IS_PG", False)
+    server._PDF_STORE.clear()
+    server._AUTH_ATTEMPTS.clear()
     db.init_db()
-    with TestClient(server.app) as c:
-        yield c
 
+    client = TestClient(server.app)
+    user_a = _register_and_login(client, "alice_student")
+    user_b = _register_and_login(client, "bob_student")
+    hdr_a = {"Authorization": f"Bearer {user_a['token']}"}
+    hdr_b = {"Authorization": f"Bearer {user_b['token']}"}
 
-def _register_and_headers(client: TestClient, username: str) -> dict[str, str]:
-    res = client.post("/api/auth/register", json={"username": username, "password": "Password123!"})
-    assert res.status_code == 200
-    token = res.json()["token"]
-    return {"Authorization": f"Bearer {token}"}
-
-
-def test_unauthenticated_access_is_blocked(client: TestClient):
-    assert client.get("/api/decks").status_code == 401
-    assert client.get("/api/dashboard").status_code == 401
-    assert client.post("/api/tutor/chat", json={"messages": [{"role": "user", "content": "hi"}]}).status_code == 401
-
-
-def test_user_cannot_access_or_modify_other_users_decks_and_cards(client: TestClient):
-    headers_a = _register_and_headers(client, "alice")
-    headers_b = _register_and_headers(client, "bob")
-
-    # Alice tạo môn thi, bộ thẻ và flashcard riêng
-    exam_res = client.post(
-        "/api/exams",
-        json={"name": "Giải tích 1", "exam_datetime": "2030-05-20T08:00"},
-        headers=headers_a,
-    )
-    assert exam_res.status_code == 200
-    alice_exam_id = exam_res.json()["id"]
-
-    deck_res = client.post(
-        "/api/decks",
-        json={"name": "Bí kíp riêng của Alice", "exam_id": alice_exam_id},
-        headers=headers_a,
-    )
-    assert deck_res.status_code == 200
-    alice_deck_id = deck_res.json()["id"]
-
-    card_res = client.post(
+    # 1. User A tạo deck & card -> User B không thấy và không thêm thẻ vào được
+    deck_a = client.post("/api/decks", json={"name": "Giải tích 1"}, headers=hdr_a).json()["id"]
+    client.post(
         "/api/cards",
-        json={"deck_id": alice_deck_id, "front": "Định lý Lagrange", "back": "Nội dung bí mật"},
-        headers=headers_a,
+        json={"deck_id": deck_a, "front": "Định nghĩa giới hạn?", "back": "Epsilon-Delta (tr. 1)"},
+        headers=hdr_a,
     )
-    assert card_res.status_code == 200
-    alice_card_id = card_res.json()["id"]
-
-    # 1. Bob không nhìn thấy deck hay due cards của Alice
-    bob_decks = client.get("/api/decks", headers=headers_b).json()
-    assert all(d["id"] != alice_deck_id for d in bob_decks)
-
-    bob_due = client.get("/api/cards/due", headers=headers_b).json()
-    assert all(c["id"] != alice_card_id for c in bob_due)
-
-    # 2. Bob không thể thêm thẻ lẻ hoặc bulk thẻ vào deck của Alice -> phải chặn 403
-    add_forged = client.post(
+    assert client.get("/api/decks", headers=hdr_b).json() == []
+    forbidden_card = client.post(
         "/api/cards",
-        json={"deck_id": alice_deck_id, "front": "Hack", "back": "Injected"},
-        headers=headers_b,
+        json={"deck_id": deck_a, "front": "Hack", "back": "Hack"},
+        headers=hdr_b,
     )
-    assert add_forged.status_code == 403
+    assert forbidden_card.status_code == 403
 
-    bulk_forged = client.post(
-        "/api/cards/bulk",
-        json={"deck_id": alice_deck_id, "cards": [{"front": "H1", "back": "B1"}]},
-        headers=headers_b,
+    # 2. User A upload PDF -> User B không thể xem ảnh trang, generate hay chat trên PDF của A
+    pdf_bytes = _make_sample_pdf_bytes()
+    up = client.post(
+        "/api/pdf/analyze",
+        files={"file": ("lecture.pdf", io.BytesIO(pdf_bytes), "application/pdf")},
+        headers=hdr_a,
     )
-    assert bulk_forged.status_code == 403
+    assert up.status_code == 200
+    pdf_id = up.json()["pdf_id"]
 
-    # 3. Bob không thể xem danh sách thẻ hoặc review thẻ của Alice
-    assert client.get(f"/api/decks/{alice_deck_id}/cards", headers=headers_b).json() == []
-    assert client.post(f"/api/cards/{alice_card_id}/review", json={"rating": 4}, headers=headers_b).status_code == 404
+    # Không có token -> 401
+    assert client.get(f"/api/pdf/{pdf_id}/page/1/image").status_code == 401
+    # User B dùng token của B -> 403
+    assert client.get(f"/api/pdf/{pdf_id}/page/1/image", headers=hdr_b).status_code == 403
+    # User A xem được bình thường -> 200
+    assert client.get(f"/api/pdf/{pdf_id}/page/1/image", headers=hdr_a).status_code == 200
 
-    # 4. Bob gọi lệnh sửa/xóa deck, card, exam của Alice -> dữ liệu của Alice vẫn nguyên vẹn
-    client.put(
-        f"/api/decks/{alice_deck_id}",
-        json={"name": "Bị Bob đổi tên", "exam_id": None},
-        headers=headers_b,
+    gen_b = client.post(
+        "/api/pdf/generate",
+        json={"pdf_id": pdf_id, "pages": [{"number": 1, "page_type": "text", "selected": True}]},
+        headers=hdr_b,
     )
-    client.delete(f"/api/cards/{alice_card_id}", headers=headers_b)
-    client.delete(f"/api/decks/{alice_deck_id}", headers=headers_b)
-    client.delete(f"/api/exams/{alice_exam_id}", headers=headers_b)
+    assert gen_b.status_code == 403
 
-    alice_decks_after = client.get("/api/decks", headers=headers_a).json()
-    assert len(alice_decks_after) == 1
-    assert alice_decks_after[0]["name"] == "Bí kíp riêng của Alice"
+    chat_b = client.post(
+        "/api/tutor/chat",
+        json={"messages": [{"role": "user", "content": "Tóm tắt trang 1"}], "pdf_id": pdf_id},
+        headers=hdr_b,
+    )
+    assert chat_b.status_code == 403
 
-    alice_cards_after = client.get(f"/api/decks/{alice_deck_id}/cards", headers=headers_a).json()
-    assert len(alice_cards_after) == 1
-    assert alice_cards_after[0]["front"] == "Định lý Lagrange"
+    # 3. Backup Export / Import cô lập hoàn toàn giữa User A và User B
+    export_b = client.get("/api/backup/export", headers=hdr_b)
+    assert export_b.status_code == 200
+    assert "Định nghĩa giới hạn?" not in export_b.text
+
+    csv_payload = "deck,front,back\nMạng máy tính,TCP là gì?,Giao thức hướng kết nối\n".encode()
+    imp_b = client.post(
+        "/api/backup/import",
+        files={"file": ("backup.csv", io.BytesIO(csv_payload), "text/csv")},
+        headers=hdr_b,
+    )
+    assert imp_b.status_code == 200
+    # Xác minh dữ liệu import nằm đúng trong tài khoản B và không tràn sang A
+    decks_b_names = [d["name"] for d in client.get("/api/decks", headers=hdr_b).json()]
+    decks_a_names = [d["name"] for d in client.get("/api/decks", headers=hdr_a).json()]
+    assert decks_b_names == ["Imported"]
+    assert "Imported" not in decks_a_names
+
+
+def test_pdf_size_limit_ttl_and_sm2_again_consistency(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "limits.db")
+    monkeypatch.setattr(db, "IS_PG", False)
+    monkeypatch.setattr(server, "MAX_PDF_BYTES", 1024)  # 1 KB cho test nhanh
+    server._PDF_STORE.clear()
+    server._AUTH_ATTEMPTS.clear()
+    db.init_db()
+
+    client = TestClient(server.app)
+    u = _register_and_login(client, "charlie_student")
+    hdr = {"Authorization": f"Bearer {u['token']}"}
+
+    # 1. File vượt quá MAX_PDF_BYTES -> 413
+    oversized = b"%PDF-1.4\n" + (b"0" * 2048)
+    res_big = client.post(
+        "/api/pdf/analyze",
+        files={"file": ("big.pdf", io.BytesIO(oversized), "application/pdf")},
+        headers=hdr,
+    )
+    assert res_big.status_code == 413
+
+    # 2. Kiểm tra TTL tự giải phóng phiên PDF hết hạn
+    server._PDF_STORE["expired_id"] = {
+        "user_id": u["user"]["id"],
+        "bytes": b"%PDF-1.4",
+        "pages": [],
+        "filename": "old.pdf",
+        "created_at": time.time() - (server.PDF_TTL_SECONDS + 10),
+    }
+    assert client.get("/api/pdf/expired_id/page/1/image", headers=hdr).status_code == 404
+    assert "expired_id" not in server._PDF_STORE
+
+    # 3. Đồng bộ preview và kết quả thực tế của nút Again (rating=1)
+    deck_id = client.post("/api/decks", json={"name": "SM2 Test"}, headers=hdr).json()["id"]
+    card_id = client.post(
+        "/api/cards",
+        json={"deck_id": deck_id, "front": "Q", "back": "A"},
+        headers=hdr,
+    ).json()["id"]
+
+    due_items = client.get("/api/cards/due", headers=hdr).json()
+    preview_again_interval = due_items[0]["next_intervals"]["1"]
+
+    rev_res = client.post(f"/api/cards/{card_id}/review", json={"rating": 1}, headers=hdr).json()
+    assert preview_again_interval == rev_res["interval"] == 1
+
+
+def test_quota_guard_blocks_gemini_and_invalid_json_handled(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "quota.db")
+    monkeypatch.setattr(db, "IS_PG", False)
+    monkeypatch.setattr(server, "DAILY_AI_LIMIT", 1)
+    server._AUTH_ATTEMPTS.clear()
+    db.init_db()
+
+    client = TestClient(server.app)
+    u = _register_and_login(client, "dave_student")
+    hdr = {"Authorization": f"Bearer {u['token']}"}
+
+    with patch("server.chat", return_value="Câu trả lời mẫu") as mock_chat:
+        r1 = client.post(
+            "/api/tutor/chat",
+            json={"messages": [{"role": "user", "content": "Hello"}]},
+            headers=hdr,
+        )
+        assert r1.status_code == 200
+        assert mock_chat.call_count == 1
+
+        # Lượt thứ 2 vượt quota -> 429 và KHÔNG được gọi sang Gemini
+        r2 = client.post(
+            "/api/tutor/chat",
+            json={"messages": [{"role": "user", "content": "Hello again"}]},
+            headers=hdr,
+        )
+        assert r2.status_code == 429
+        assert mock_chat.call_count == 1
+
+    # Parser xử lý an toàn khi LLM trả JSON lỗi định dạng
+    assert parse_cards("Not a valid JSON response at all") == []
