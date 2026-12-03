@@ -1,5 +1,6 @@
 import io
 import time
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import pymupdf
@@ -181,3 +182,46 @@ def test_quota_guard_blocks_gemini_and_invalid_json_handled(tmp_path, monkeypatc
 
     # Parser xử lý an toàn khi LLM trả JSON lỗi định dạng
     assert parse_cards("Not a valid JSON response at all") == []
+
+def test_concurrent_pdf_session_access_and_eviction(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "concurrent_pdf.db")
+    monkeypatch.setattr(db, "IS_PG", False)
+    monkeypatch.setattr(server, "MAX_PDFS_PER_USER", 3)
+    server._PDF_STORE.clear()
+    server._AUTH_ATTEMPTS.clear()
+    db.init_db()
+
+    client = TestClient(server.app)
+    u = _register_and_login(client, "concurrent_user")
+    hdr = {"Authorization": f"Bearer {u['token']}"}
+    sample_pdf = _make_sample_pdf_bytes("Concurrent session test page")
+
+    def upload_one(idx: int) -> str:
+        res = client.post(
+            "/api/pdf/analyze",
+            files={"file": (f"doc_{idx}.pdf", io.BytesIO(sample_pdf), "application/pdf")},
+            headers=hdr,
+        )
+        assert res.status_code == 200
+        return res.json()["pdf_id"]
+
+    # Upload 6 file đồng thời -> chỉ giữ tối đa MAX_PDFS_PER_USER (3) session trong RAM
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        pdf_ids = list(pool.map(upload_one, range(6)))
+
+    with server._PDF_STORE_LOCK:
+        active_ids = [
+            pid for pid, item in server._PDF_STORE.items() if item["user_id"] == u["user"]["id"]
+        ]
+    assert len(active_ids) == 3
+
+    # Truy cập đọc ảnh trang đồng thời trên session mới nhất -> không race condition
+    target_id = active_ids[-1]
+    assert target_id in pdf_ids
+
+    def fetch_page(_: int) -> int:
+        return client.get(f"/api/pdf/{target_id}/page/1/image", headers=hdr).status_code
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        statuses = list(pool.map(fetch_page, range(8)))
+    assert all(code == 200 for code in statuses)

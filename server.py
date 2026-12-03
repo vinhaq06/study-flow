@@ -1,6 +1,7 @@
 import os
 import re
 import secrets
+import threading
 import time
 from collections import defaultdict, deque
 from dataclasses import asdict
@@ -165,11 +166,12 @@ class TutorChatIn(BaseModel):
 
 # Cache tạm file PDF đã upload trong phiên làm việc của server (có TTL & owner isolation)
 _PDF_STORE: dict[str, dict] = {}
+_PDF_STORE_LOCK = threading.Lock()
 _AUTH_ATTEMPTS: dict[str, deque[float]] = defaultdict(deque)
 
 
-def _cleanup_pdf_store(user_id: int | None = None) -> None:
-    """Dọn dẹp các phiên PDF quá hạn TTL và giới hạn số phiên tối đa mỗi user."""
+def _cleanup_pdf_store_unlocked(user_id: int | None = None) -> None:
+    """Dọn dẹp phiên PDF quá hạn TTL và giới hạn số phiên tối đa mỗi user (gọi bên trong _PDF_STORE_LOCK)."""
     now = time.time()
     expired = [
         pid
@@ -190,9 +192,10 @@ def _cleanup_pdf_store(user_id: int | None = None) -> None:
 
 
 def _get_owned_pdf(pdf_id: str, user_id: int, expired_msg: str | None = None) -> dict:
-    """Lấy phiên PDF sau khi kiểm tra TTL và quyền sở hữu của user hiện tại."""
-    _cleanup_pdf_store()
-    entry = _PDF_STORE.get(pdf_id)
+    """Lấy phiên PDF sau khi kiểm tra TTL và quyền sở hữu của user hiện tại (thread-safe)."""
+    with _PDF_STORE_LOCK:
+        _cleanup_pdf_store_unlocked()
+        entry = _PDF_STORE.get(pdf_id)
     if not entry:
         raise HTTPException(404, expired_msg or "Phiên PDF đã hết hạn, vui lòng upload lại file.")
     if entry.get("user_id") != user_id:
@@ -466,30 +469,42 @@ def api_review_card(card_id: int, body: ReviewIn, user: dict = Depends(get_curre
 async def api_analyze_pdf(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(400, "Vui lòng tải lên file định dạng .pdf")
-    pdf_bytes = await file.read()
-    if not pdf_bytes:
+
+    chunks = bytearray()
+    chunk_size = 64 * 1024  # 64 KB mỗi lần đọc
+    while True:
+        chunk = await file.read(chunk_size)
+        if not chunk:
+            break
+        if not chunks and not chunk.startswith(b"%PDF-"):
+            raise HTTPException(400, "File tải lên không đúng định dạng PDF hợp lệ.")
+        chunks.extend(chunk)
+        if len(chunks) > MAX_PDF_BYTES:
+            raise HTTPException(
+                413,
+                f"File PDF vượt quá giới hạn dung lượng cho phép ({MAX_PDF_BYTES // (1024 * 1024)} MB).",
+            )
+
+    if not chunks:
         raise HTTPException(400, "File PDF rỗng, vui lòng chọn file hợp lệ.")
-    if len(pdf_bytes) > MAX_PDF_BYTES:
-        raise HTTPException(
-            413,
-            f"File PDF vượt quá giới hạn dung lượng cho phép ({MAX_PDF_BYTES // (1024 * 1024)} MB).",
-        )
-    if not pdf_bytes.startswith(b"%PDF-"):
-        raise HTTPException(400, "File tải lên không đúng định dạng PDF hợp lệ.")
+
+    pdf_bytes = bytes(chunks)
     try:
         pages = analyze_pdf(pdf_bytes)
     except Exception as err:
         raise HTTPException(400, "Không thể đọc file PDF (file bị hỏng hoặc có mật khẩu).") from err
 
-    _cleanup_pdf_store(user_id=user["id"])
     pdf_id = secrets.token_urlsafe(16)
-    _PDF_STORE[pdf_id] = {
-        "user_id": user["id"],
-        "bytes": pdf_bytes,
-        "pages": pages,
-        "filename": file.filename,
-        "created_at": time.time(),
-    }
+    with _PDF_STORE_LOCK:
+        _cleanup_pdf_store_unlocked(user_id=user["id"])
+        _PDF_STORE[pdf_id] = {
+            "user_id": user["id"],
+            "bytes": pdf_bytes,
+            "pages": pages,
+            "filename": file.filename,
+            "created_at": time.time(),
+        }
+
     return {
         "pdf_id": pdf_id,
         "filename": file.filename,
