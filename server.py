@@ -404,8 +404,13 @@ async def api_analyze_pdf(file: UploadFile = File(...), user: dict = Depends(get
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(400, "Vui lòng tải lên file định dạng .pdf")
     pdf_bytes = await file.read()
+    if not pdf_bytes:
+        raise HTTPException(400, "File PDF rỗng, vui lòng chọn file hợp lệ.")
+    try:
+        pages = analyze_pdf(pdf_bytes)
+    except Exception as err:
+        raise HTTPException(400, "Không thể đọc file PDF (file bị hỏng hoặc có mật khẩu).") from err
     pdf_id = hashlib.md5(pdf_bytes).hexdigest()[:12]
-    pages = analyze_pdf(pdf_bytes)
     _PDF_STORE[pdf_id] = {"bytes": pdf_bytes, "pages": pages, "filename": file.filename}
     return {
         "pdf_id": pdf_id,

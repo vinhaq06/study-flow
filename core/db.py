@@ -3,6 +3,7 @@ import hmac
 import os
 import secrets
 import sqlite3
+import threading
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -632,13 +633,15 @@ def get_usage(today: date | None = None) -> dict[str, int]:
         rows = conn.execute("SELECT model, count FROM api_usage WHERE day = ?", (day,)).fetchall()
     return {r["model"]: r["count"] for r in rows}
 
+_QUOTA_LOCK = threading.Lock()
 
 def check_and_increment_user_ai_quota(
     user_id: int, daily_limit: int = 30, today: date | None = None
 ) -> tuple[bool, int]:
-    """Kiểm tra và cộng 1 lượt gọi AI trong ngày của user. Trả về (được_phép, số_lượt_đã_dùng)."""
+    """Kiểm tra và cộng 1 lượt gọi AI trong ngày của user một cách nguyên tử (thread-safe)."""
     day = (today or date.today()).isoformat()
-    with closing(get_connection()) as conn, conn:
+    with _QUOTA_LOCK, closing(get_connection()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT count FROM user_ai_usage WHERE user_id = ? AND day = ?", (user_id, day)
         ).fetchone()
