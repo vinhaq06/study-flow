@@ -187,8 +187,10 @@ def test_concurrent_pdf_session_access_and_eviction(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "concurrent_pdf.db")
     monkeypatch.setattr(db, "IS_PG", False)
     monkeypatch.setattr(server, "MAX_PDFS_PER_USER", 3)
-    server._PDF_STORE.clear()
-    server._AUTH_ATTEMPTS.clear()
+    with server._PDF_STORE_LOCK:
+        server._PDF_STORE.clear()
+    with server._AUTH_ATTEMPTS_LOCK:
+        server._AUTH_ATTEMPTS.clear()
     db.init_db()
 
     client = TestClient(server.app)
@@ -205,7 +207,7 @@ def test_concurrent_pdf_session_access_and_eviction(tmp_path, monkeypatch):
         assert res.status_code == 200
         return res.json()["pdf_id"]
 
-    # Upload 6 file đồng thời -> chỉ giữ tối đa MAX_PDFS_PER_USER (3) session trong RAM
+    # Upload 6 file đồng thời -> chỉ giữ tối đa MAX_PDFS_PER_USER (3) session
     with ThreadPoolExecutor(max_workers=6) as pool:
         pdf_ids = list(pool.map(upload_one, range(6)))
 
@@ -215,7 +217,7 @@ def test_concurrent_pdf_session_access_and_eviction(tmp_path, monkeypatch):
         ]
     assert len(active_ids) == 3
 
-    # Truy cập đọc ảnh trang đồng thời trên session mới nhất -> không race condition
+    # Đọc ảnh trang đồng thời trên session đang active -> không race condition
     target_id = active_ids[-1]
     assert target_id in pdf_ids
 
@@ -225,3 +227,27 @@ def test_concurrent_pdf_session_access_and_eviction(tmp_path, monkeypatch):
     with ThreadPoolExecutor(max_workers=8) as pool:
         statuses = list(pool.map(fetch_page, range(8)))
     assert all(code == 200 for code in statuses)
+
+
+def test_auth_rate_limiter_enforces_limit_under_concurrency(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "ratelimit.db")
+    monkeypatch.setattr(db, "IS_PG", False)
+    with server._AUTH_ATTEMPTS_LOCK:
+        server._AUTH_ATTEMPTS.clear()
+    db.init_db()
+
+    client = TestClient(server.app)
+
+    def attempt_login(_: int) -> int:
+        res = client.post(
+            "/api/auth/login",
+            json={"username": "nonexistent_user", "password": "WrongPassword123"},
+        )
+        return res.status_code
+
+    # Bắn 20 request login đồng thời (vượt ngưỡng 15 req/phút) -> đúng 15 lượt 401 và 5 lượt bị chặn 429
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        codes = list(pool.map(attempt_login, range(20)))
+
+    assert codes.count(401) == 15
+    assert codes.count(429) == 5

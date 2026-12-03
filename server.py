@@ -168,7 +168,18 @@ class TutorChatIn(BaseModel):
 _PDF_STORE: dict[str, dict] = {}
 _PDF_STORE_LOCK = threading.Lock()
 _AUTH_ATTEMPTS: dict[str, deque[float]] = defaultdict(deque)
+_AUTH_ATTEMPTS_LOCK = threading.Lock()
 
+def _check_auth_rate_limit(request: Request, limit: int = 15, window_sec: int = 60) -> None:
+    ip = request.client.host if request.client else "unknown"
+    now = time.time()
+    with _AUTH_ATTEMPTS_LOCK:
+        bucket = _AUTH_ATTEMPTS[ip]
+        while bucket and now - bucket[0] > window_sec:
+            bucket.popleft()
+        if len(bucket) >= limit:
+            raise HTTPException(429, "Quá nhiều yêu cầu đăng nhập/đăng ký. Vui lòng thử lại sau 1 phút.")
+        bucket.append(now)
 
 def _cleanup_pdf_store_unlocked(user_id: int | None = None) -> None:
     """Dọn dẹp phiên PDF quá hạn TTL và giới hạn số phiên tối đa mỗi user (gọi bên trong _PDF_STORE_LOCK)."""

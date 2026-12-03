@@ -54,7 +54,7 @@ def test_exam_card_stats_and_csv_roundtrip(isolated_db):
     assert ex_stats == {"total": 2, "unlearned": 1, "due": 1}
 
     # Export CSV -> xóa sạch DB -> Import lại vẫn giữ nguyên kỳ thi, deck và tiến độ SM-2
-    exported = backup.export_cards_csv()
+    exported = backup.export_cards_csv(user_id=1)
     isolated_db.delete_deck(deck_id)
     isolated_db.delete_exam(exam_id)
     assert isolated_db.list_decks(today=today) == []

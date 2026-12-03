@@ -27,7 +27,7 @@ class ImportResult:
     skipped_invalid: int
 
 
-def export_cards_csv(user_id: int = 1) -> str:
+def export_cards_csv(user_id: int) -> str:
     """Xuất toàn bộ thẻ của user kèm deck, kỳ thi và lịch sử SM-2 ra chuỗi CSV (UTF-8 BOM)."""
     buf = io.StringIO()
     buf.write("\ufeff")
@@ -75,7 +75,7 @@ def export_cards_csv(user_id: int = 1) -> str:
     return buf.getvalue()
 
 
-def import_cards_csv(csv_text: str, default_deck: str = "Imported", user_id: int = 1) -> ImportResult:
+def import_cards_csv(csv_text: str, user_id: int, default_deck: str = "Imported") -> ImportResult:
     """Nhập thẻ từ CSV cho user. Tự tạo kỳ thi/deck nếu chưa tồn tại và bỏ qua thẻ trùng."""
     clean_text = csv_text.lstrip("\ufeff")
     reader = csv.DictReader(io.StringIO(clean_text))

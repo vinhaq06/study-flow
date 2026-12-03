@@ -98,7 +98,7 @@ python scripts/eval.py --live
 
 ## 🛡️ Automated Testing & CI Quality Gates
 
-Every push and pull request runs automated linting (`ruff`) and a **48-test Pytest suite** via GitHub Actions covering:
+Every push and pull request runs automated linting (`ruff`) and a **49-test Pytest suite** via GitHub Actions covering:
 
 * **Tenant Isolation & Auth (`tests/test_security_isolation.py`):** Verifies bearer token authentication (`401`) and prevents cross-user access or modification of decks, cards, and exams (`403`/`404`).
 * **Concurrency & Quota Enforcement (`tests/test_quota_concurrency.py`):** Fires concurrent multi-threaded AI requests (`ThreadPoolExecutor`) to verify atomic per-user daily quota enforcement (`429 Too Many Requests`) without race conditions.
