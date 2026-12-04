@@ -143,13 +143,13 @@ sequenceDiagram
 
 ## 3. Database Entity-Relationship Diagram (ERD)
 
-StudyFlow enforces multi-tenant data isolation at the relational schema level (`users` → `exams` / `decks` → `cards`), supported across both **SQLite** (local/single-node) and **PostgreSQL** (production) via `core/db.py`:
+StudyFlow enforces multi-tenant data isolation at the application query layer and relational schema level across both **SQLite** (local/single-node) and **PostgreSQL** (production) via `core/db.py`, with intentional DDL differences documented below:
 
 ```mermaid
 erDiagram
-    USERS ||--o{ EXAMS : owns
-    USERS ||--o{ DECKS : owns
-    USERS ||--o{ USER_AI_USAGE : tracks
+    USERS ||--o{ EXAMS : "owns (FK)"
+    USERS ||--o{ DECKS : "owns (FK)"
+    USERS ||--o{ USER_AI_USAGE : "tracks quota (FK)"
     EXAMS ||--o{ DECKS : "groups (ON DELETE SET NULL)"
     DECKS ||--o{ CARDS : "contains (ON DELETE CASCADE)"
 
@@ -157,7 +157,7 @@ erDiagram
         int id PK
         string username UK
         string password_hash
-        datetime created_at
+        string created_at
     }
     EXAMS {
         int id PK
@@ -193,7 +193,7 @@ erDiagram
     API_USAGE {
         string day PK
         string model PK
-        int calls
+        int count
     }
     USER_AI_USAGE {
         int user_id PK,FK
@@ -202,11 +202,10 @@ erDiagram
     }
 ```
 
-**Engine Parity & Schema Design Notes (SQLite vs. PostgreSQL):**
-* **Tenant `user_id` Nullability:** SQLite permits `NULL` on `exams.user_id` and `decks.user_id` to seamlessly claim legacy local data when the first user registers; PostgreSQL enforces strict `NOT NULL` constraints.
-* **Atomic Quota Concurrency (`USER_AI_USAGE`):** SQLite acquires a write transaction via `BEGIN IMMEDIATE` under `_QUOTA_LOCK`; PostgreSQL executes a single-statement conditional row-level upsert (`INSERT ... ON CONFLICT (user_id, day) DO UPDATE SET count = user_ai_usage.count + 1 WHERE user_ai_usage.count < ? RETURNING count`).
-* **`API_USAGE` vs. `USER_AI_USAGE`:** `API_USAGE` tracks global system model call telemetry per `(day, model)`, whereas `USER_AI_USAGE` enforces per-user daily AI rate caps per `(user_id, day)`.
-* **Decoupled `REVIEW_LOGS`:** Intentionally omits hard foreign keys so study streak and heatmap analytics remain intact even after cards or decks are deleted.
+**Intentional Engine Differences & Schema Design Notes (SQLite vs. PostgreSQL):**
+* **Tenant `user_id` Nullability (`EXAMS` & `DECKS`):** SQLite defines `user_id INTEGER REFERENCES users(id) ON DELETE CASCADE` (nullable) so pre-existing local records can be claimed automatically by the first registered user; PostgreSQL enforces `user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE`.
+* **Decoupled `REVIEW_LOGS` (No Database-Level FKs):** `user_id`, `card_id`, and `deck_id` intentionally omit `FOREIGN KEY` constraints so study streak and daily heatmap analytics remain intact even after cards or decks are deleted.
+* **Global Telemetry vs. Per-User Quota (`API_USAGE` vs. `USER_AI_USAGE`):** `API_USAGE` records aggregate system-wide Gemini calls per `(day, model)` for cost/rate monitoring, whereas `USER_AI_USAGE` enforces per-tenant daily AI caps per `(user_id, day)` using `BEGIN IMMEDIATE` on SQLite and conditional row-level `INSERT ... ON CONFLICT DO UPDATE` on PostgreSQL.
 
 ---
 
