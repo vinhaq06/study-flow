@@ -214,13 +214,18 @@ erDiagram
 
 | Module | Responsibility |
 | :--- | :--- |
-| `server.py` | Lightweight FastAPI entry point: lifespan DB initialization, CORS middleware, static SPA/image mounts, and router registration. |
-| `api/dependencies.py` | Single source of truth for Bearer & dual-auth (`?token=`), IP-based auth rate limiting (`15 req/min`), atomic AI quota checks, and thread-safe `PDF_STORE` lifecycle (`1h` TTL, `5` PDFs/user cap). |
-| `api/*.py` | Domain routers (`auth`, `dashboard`, `exams`, `decks`, `cards`, `pdf`, `tutor`, `stats`, `backup`) enforcing per-user ownership and chunked PDF streaming (`64 KB`, max `20 MB`). |
+| `server.py` | Application initialization, lifespan hooks, CORS middleware, router registration, and static SPA/image serving. |
+| `api/dependencies.py` | Bearer & dual-auth (`?token=`) verification, per-user & PDF ownership checks, IP rate limiting, daily AI quota enforcement, and thread-safe `PDF_STORE` state. |
+| `api/auth.py` | User registration, login, and current session profile (`/api/auth/*`). |
+| `api/pdf.py` | Chunked PDF upload streaming, page triage orchestration, multimodal flashcard generation, and authenticated page rendering (`/api/pdf/*`). |
+| `api/tutor.py` | Context-grounded Hybrid-RAG AI Tutor chat endpoint (`/api/tutor/*`). |
+| `api/cards.py`, `decks.py`, `exams.py` | Tenant-scoped CRUD operations and SM-2 spaced repetition review scheduling. |
+| `api/dashboard.py`, `stats.py`, `backup.py` | Exam countdown aggregation, study streak/usage analytics, and user-isolated CSV/SQLite backups. |
 | `ai/page_classifier.py` | Local heuristic triage using PyMuPDF (character count, vector drawing ops, math Unicode/font detection) to skip junk slides and route pages. |
 | `ai/llm.py` | Gemini API wrapper supporting multi-key round-robin rotation, RPM rate pacing, automatic fallback model switching, and recursive JSON card parsing. |
 | `ai/rag.py` | Page-aware text chunking (`750` chars, `120` overlap), BM25 + Dense embedding scoring (with TF-IDF n-gram fallback), and Reciprocal Rank Fusion (RRF). |
-| `core/db.py` & `core/sm2.py` | Dual-backend database adapter (SQLite & PostgreSQL) with parameterized tenant-scoped CRUD, atomic quota updates, and pure SuperMemo-2 scheduling. |
+| `core/db.py` | Dual-backend database adapter (SQLite & PostgreSQL), schema migrations, parameterized CRUD, and atomic quota transactions. |
+| `core/sm2.py` | Pure implementation of the SuperMemo-2 (SM-2) spaced repetition algorithm. |
 
 ---
 
