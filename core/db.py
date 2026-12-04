@@ -638,19 +638,38 @@ _QUOTA_LOCK = threading.Lock()
 def check_and_increment_user_ai_quota(
     user_id: int, daily_limit: int = 30, today: date | None = None
 ) -> tuple[bool, int]:
-    """Kiểm tra và cộng 1 lượt gọi AI trong ngày của user một cách nguyên tử (thread-safe)."""
+    """Kiểm tra và cộng 1 lượt gọi AI trong ngày của user một cách nguyên tử (thread-safe & multi-worker safe)."""
     day = (today or date.today()).isoformat()
     with _QUOTA_LOCK, closing(get_connection()) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
+        if not IS_PG:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT count FROM user_ai_usage WHERE user_id = ? AND day = ?", (user_id, day)
+            ).fetchone()
+            used = int(row["count"]) if row else 0
+            if used >= daily_limit:
+                return False, used
+            conn.execute(
+                """INSERT INTO user_ai_usage (user_id, day, count) VALUES (?, ?, 1)
+                   ON CONFLICT(user_id, day) DO UPDATE SET count = user_ai_usage.count + 1""",
+                (user_id, day),
+            )
+            return True, used + 1
+
+        # PostgreSQL: khóa dòng qua SELECT ... FOR UPDATE (hoặc atomic UPSERT có điều kiện)
+        if daily_limit <= 0:
+            return False, 0
         row = conn.execute(
+            """INSERT INTO user_ai_usage (user_id, day, count) VALUES (?, ?, 1)
+               ON CONFLICT (user_id, day) DO UPDATE
+               SET count = user_ai_usage.count + 1
+               WHERE user_ai_usage.count < ?
+               RETURNING count""",
+            (user_id, day, daily_limit),
+        ).fetchone()
+        if row:
+            return True, int(row["count"])
+        cur = conn.execute(
             "SELECT count FROM user_ai_usage WHERE user_id = ? AND day = ?", (user_id, day)
         ).fetchone()
-        used = int(row["count"]) if row else 0
-        if used >= daily_limit:
-            return False, used
-        conn.execute(
-            """INSERT INTO user_ai_usage (user_id, day, count) VALUES (?, ?, 1)
-               ON CONFLICT(user_id, day) DO UPDATE SET count = user_ai_usage.count + 1""",
-            (user_id, day),
-        )
-        return True, used + 1
+        return False, int(cur["count"]) if cur else daily_limit
