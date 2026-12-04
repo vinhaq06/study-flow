@@ -1,6 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+import api.tutor
 import server
 from ai.llm import LLMError, parse_cards
 from core import db
@@ -9,7 +10,7 @@ from core import db
 @pytest.fixture
 def edge_client(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "edge_test.db")
-    monkeypatch.setattr(server, "DB_PATH", tmp_path / "edge_test.db")
+    monkeypatch.setattr("api.backup.DB_PATH", tmp_path / "edge_test.db")
     db.init_db()
     with TestClient(server.app) as c:
         reg = c.post("/api/auth/register", json={"username": "edgetester", "password": "Password123!"})
@@ -59,7 +60,7 @@ def test_tutor_chat_handles_llm_error_gracefully(edge_client, monkeypatch):
     def mock_broken_chat(messages, context=None):
         raise LLMError("Gemini API timeout / invalid response")
 
-    monkeypatch.setattr(server, "chat", mock_broken_chat)
+    monkeypatch.setattr(api.tutor, "chat", mock_broken_chat)
     res = client.post(
         "/api/tutor/chat",
         json={"messages": [{"role": "user", "content": "Hello"}]},

@@ -10,10 +10,10 @@ from core import db
 @pytest.fixture
 def quota_client(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "quota_test.db")
-    monkeypatch.setattr(server, "DB_PATH", tmp_path / "quota_test.db")
-    monkeypatch.setattr(server, "DAILY_AI_LIMIT", 3)
+    monkeypatch.setattr("api.backup.DB_PATH", tmp_path / "quota_test.db")
+    monkeypatch.setattr("api.dependencies.DAILY_AI_LIMIT", 3)
     # Mock hàm chat để không gọi Gemini API thật khi test concurrency
-    monkeypatch.setattr(server, "chat", lambda messages, context=None: "Mock AI reply")
+    monkeypatch.setattr("api.tutor.chat", lambda messages, context=None: "Mock AI reply")
     db.init_db()
     with TestClient(server.app) as c:
         yield c

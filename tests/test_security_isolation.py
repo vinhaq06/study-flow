@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pymupdf
 from fastapi.testclient import TestClient
 
+import api.dependencies as deps
 import core.db as db
 import server
 from ai.llm import parse_cards
@@ -29,8 +30,8 @@ def _register_and_login(client: TestClient, username: str, password: str = "Stro
 def test_multi_user_pdf_and_backup_isolation(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "isolation.db")
     monkeypatch.setattr(db, "IS_PG", False)
-    server._PDF_STORE.clear()
-    server._AUTH_ATTEMPTS.clear()
+    deps.PDF_STORE.clear()
+    deps.AUTH_ATTEMPTS.clear()
     db.init_db()
 
     client = TestClient(server.app)
@@ -107,9 +108,9 @@ def test_multi_user_pdf_and_backup_isolation(tmp_path, monkeypatch):
 def test_pdf_size_limit_ttl_and_sm2_again_consistency(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "limits.db")
     monkeypatch.setattr(db, "IS_PG", False)
-    monkeypatch.setattr(server, "MAX_PDF_BYTES", 1024)  # 1 KB cho test nhanh
-    server._PDF_STORE.clear()
-    server._AUTH_ATTEMPTS.clear()
+    monkeypatch.setattr(deps, "MAX_PDF_BYTES", 1024)  # 1 KB cho test nhanh
+    deps.PDF_STORE.clear()
+    deps.AUTH_ATTEMPTS.clear()
     db.init_db()
 
     client = TestClient(server.app)
@@ -126,15 +127,15 @@ def test_pdf_size_limit_ttl_and_sm2_again_consistency(tmp_path, monkeypatch):
     assert res_big.status_code == 413
 
     # 2. Kiểm tra TTL tự giải phóng phiên PDF hết hạn
-    server._PDF_STORE["expired_id"] = {
+    deps.PDF_STORE["expired_id"] = {
         "user_id": u["user"]["id"],
         "bytes": b"%PDF-1.4",
         "pages": [],
         "filename": "old.pdf",
-        "created_at": time.time() - (server.PDF_TTL_SECONDS + 10),
+        "created_at": time.time() - (deps.PDF_TTL_SECONDS + 10),
     }
     assert client.get("/api/pdf/expired_id/page/1/image", headers=hdr).status_code == 404
-    assert "expired_id" not in server._PDF_STORE
+    assert "expired_id" not in deps.PDF_STORE
 
     # 3. Đồng bộ preview và kết quả thực tế của nút Again (rating=1)
     deck_id = client.post("/api/decks", json={"name": "SM2 Test"}, headers=hdr).json()["id"]
@@ -154,15 +155,15 @@ def test_pdf_size_limit_ttl_and_sm2_again_consistency(tmp_path, monkeypatch):
 def test_quota_guard_blocks_gemini_and_invalid_json_handled(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "quota.db")
     monkeypatch.setattr(db, "IS_PG", False)
-    monkeypatch.setattr(server, "DAILY_AI_LIMIT", 1)
-    server._AUTH_ATTEMPTS.clear()
+    monkeypatch.setattr(deps, "DAILY_AI_LIMIT", 1)
+    deps.AUTH_ATTEMPTS.clear()
     db.init_db()
 
     client = TestClient(server.app)
     u = _register_and_login(client, "dave_student")
     hdr = {"Authorization": f"Bearer {u['token']}"}
 
-    with patch("server.chat", return_value="Câu trả lời mẫu") as mock_chat:
+    with patch("api.tutor.chat", return_value="Câu trả lời mẫu") as mock_chat:
         r1 = client.post(
             "/api/tutor/chat",
             json={"messages": [{"role": "user", "content": "Hello"}]},
@@ -186,11 +187,11 @@ def test_quota_guard_blocks_gemini_and_invalid_json_handled(tmp_path, monkeypatc
 def test_concurrent_pdf_session_access_and_eviction(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "concurrent_pdf.db")
     monkeypatch.setattr(db, "IS_PG", False)
-    monkeypatch.setattr(server, "MAX_PDFS_PER_USER", 3)
-    with server._PDF_STORE_LOCK:
-        server._PDF_STORE.clear()
-    with server._AUTH_ATTEMPTS_LOCK:
-        server._AUTH_ATTEMPTS.clear()
+    monkeypatch.setattr(deps, "MAX_PDFS_PER_USER", 3)
+    with deps.PDF_STORE_LOCK:
+        deps.PDF_STORE.clear()
+    with deps.AUTH_ATTEMPTS_LOCK:
+        deps.AUTH_ATTEMPTS.clear()
     db.init_db()
 
     client = TestClient(server.app)
@@ -211,9 +212,9 @@ def test_concurrent_pdf_session_access_and_eviction(tmp_path, monkeypatch):
     with ThreadPoolExecutor(max_workers=6) as pool:
         pdf_ids = list(pool.map(upload_one, range(6)))
 
-    with server._PDF_STORE_LOCK:
+    with deps.PDF_STORE_LOCK:
         active_ids = [
-            pid for pid, item in server._PDF_STORE.items() if item["user_id"] == u["user"]["id"]
+            pid for pid, item in deps.PDF_STORE.items() if item["user_id"] == u["user"]["id"]
         ]
     assert len(active_ids) == 3
 
@@ -232,8 +233,8 @@ def test_concurrent_pdf_session_access_and_eviction(tmp_path, monkeypatch):
 def test_auth_rate_limiter_enforces_limit_under_concurrency(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "ratelimit.db")
     monkeypatch.setattr(db, "IS_PG", False)
-    with server._AUTH_ATTEMPTS_LOCK:
-        server._AUTH_ATTEMPTS.clear()
+    with deps.AUTH_ATTEMPTS_LOCK:
+        deps.AUTH_ATTEMPTS.clear()
     db.init_db()
 
     client = TestClient(server.app)
