@@ -2,7 +2,7 @@
 
 **StudyFlow** is a full-stack, multi-user web application that transforms static lecture slides (PDFs) into active-recall flashcards powered by the **SM-2 Spaced Repetition algorithm** and a **Hybrid-RAG AI Tutor**.
 
-🔗 **Live Demo:** https://study-tool-fage.onrender.com/  
+🔗 **Live Demo:** https://study-flow-3n99.onrender.com/
 *(Tip: Hosted on Render's free tier—the first load may take ~30s to wake up. Register an account in seconds to explore the workspace.)*
 
 ---
